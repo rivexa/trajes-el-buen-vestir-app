@@ -37,6 +37,7 @@ describe('OrdenesService', () => {
 
     const mensajeriaService = {
         avisarPorEstado: jest.fn().mockResolvedValue({ enviado: false, motivo: 'estado_sin_aviso' }),
+        enviarCorreoOrdenPedido: jest.fn().mockResolvedValue({ enviado: true, motivo: 'ok' }),
     };
 
     beforeEach(async () => {
@@ -51,6 +52,7 @@ describe('OrdenesService', () => {
         service = module.get(OrdenesService);
         jest.clearAllMocks();
         mensajeriaService.avisarPorEstado.mockResolvedValue({ enviado: false, motivo: 'estado_sin_aviso' });
+        mensajeriaService.enviarCorreoOrdenPedido.mockResolvedValue({ enviado: true, motivo: 'ok' });
     });
 
     it('debe construirse con el mock de Supabase', () => {

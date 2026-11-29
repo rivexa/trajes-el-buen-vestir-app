@@ -10,6 +10,7 @@ import {
     ParseUUIDPipe,
     DefaultValuePipe,
     ParseIntPipe,
+    StreamableFile,
 } from '@nestjs/common';
 import { ActualizarEstadoDetalleDto, CreateOrdenDto, RegistrarPagoDto } from './dto/orden.dto';
 import { ORDENES_LIMITE_POR_DEFECTO, ORDENES_PAGINA_MINIMA } from './ordenes.consulta';
@@ -53,6 +54,15 @@ export class OrdenesController {
     @Post('nueva')
     async crearOrden(@Body() body: CreateOrdenDto) {
         return this.ordenesService.crearOrden(body);
+    }
+
+    @Get(':id/pdf')
+    async descargarPdf(@Param('id', ParseUUIDPipe) id: string): Promise<StreamableFile> {
+        const { buffer, filename } = await this.ordenesService.generarPdfOrden(id);
+        return new StreamableFile(buffer, {
+            type: 'application/pdf',
+            disposition: `attachment; filename="${filename}"`,
+        });
     }
 
     @Get(':id/pagos')

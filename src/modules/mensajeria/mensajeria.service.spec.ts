@@ -153,4 +153,79 @@ describe('MensajeriaService', () => {
             telefonoE164: '593999999999',
         }));
     });
+
+    it('envía correo con PDF adjunto al crear o actualizar una orden de pedido', async () => {
+        const logs = consultaSupabase({ data: { id: 'm3', estado: 'ENVIADO' }, error: null });
+        from.mockReturnValue(logs);
+        correo.enviar.mockResolvedValue({ ok: true, messageId: 'mail.ord' });
+
+        const r = await service.enviarCorreoOrdenPedido({
+            ordenId: 'o1',
+            clienteId: 'c1',
+            correoCliente: 'cliente@example.com',
+            nombreCliente: 'Ana Pérez',
+            numeroOrden: 14,
+            esActualizacion: true,
+            subtotal: 200,
+            abono: 50,
+            saldo: 150,
+            detalles: [
+                { descripcion: 'Traje negro', tipoItem: 'Confección a Medida', cantidad: 1, precioUnitario: 200 },
+            ],
+            pdfBuffer: Buffer.from('%PDF-test'),
+            pdfFilename: 'Comprobante_ORD-0014.pdf',
+        });
+
+        expect(r.enviado).toBe(true);
+        expect(correo.enviar).toHaveBeenCalledWith(expect.objectContaining({
+            para: 'cliente@example.com',
+            asunto: expect.stringContaining('Actualización de tu Orden de Pedido ORD-0014'),
+            html: expect.stringContaining('TRAJES EL BUEN VESTIR'),
+            adjuntos: [
+                expect.objectContaining({
+                    filename: 'Comprobante_ORD-0014.pdf',
+                    contentType: 'application/pdf',
+                }),
+            ],
+        }));
+    });
+
+    it('envía correo de factura con RIDE PDF y XML autorizado adjuntos', async () => {
+        const logs = consultaSupabase({ data: { id: 'm4', estado: 'ENVIADO' }, error: null });
+        from.mockReturnValue(logs);
+        correo.enviar.mockResolvedValue({ ok: true, messageId: 'mail.fac' });
+
+        const r = await service.enviarCorreoFactura({
+            facturaId: 'f1',
+            ordenId: 'o1',
+            clienteId: 'c1',
+            correoCliente: 'cliente@example.com',
+            nombreCliente: 'Ana Pérez',
+            numeroComprobante: '001-001-000000012',
+            claveAcceso: '1234567890'.repeat(4) + '123456789',
+            fechaEmision: '29/11/2026',
+            total: 200,
+            ridePdfBuffer: Buffer.from('%PDF-ride'),
+            rideFilename: 'RIDE-001-001-000000012.pdf',
+            xmlAutorizado: '<factura>ok</factura>',
+            xmlFilename: 'FACTURA-001-001-000000012.xml',
+        });
+
+        expect(r.enviado).toBe(true);
+        expect(correo.enviar).toHaveBeenCalledWith(expect.objectContaining({
+            para: 'cliente@example.com',
+            asunto: expect.stringContaining('Factura Electrónica 001-001-000000012'),
+            html: expect.stringContaining('#C1121F'),
+            adjuntos: [
+                expect.objectContaining({
+                    filename: 'RIDE-001-001-000000012.pdf',
+                    contentType: 'application/pdf',
+                }),
+                expect.objectContaining({
+                    filename: 'FACTURA-001-001-000000012.xml',
+                    contentType: 'application/xml',
+                }),
+            ],
+        }));
+    });
 });

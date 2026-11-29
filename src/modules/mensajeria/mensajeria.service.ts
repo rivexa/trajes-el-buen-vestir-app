@@ -8,10 +8,17 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../../config/supabase.service';
-import { CorreoClient } from './correo.client';
+import { CorreoAdjunto, CorreoClient } from './correo.client';
 import {
+    ContextoFacturaCorreo,
+    ContextoOrdenCorreo,
+    formatearNumeroOrden,
+    htmlFacturaCliente,
+    htmlOrdenPedidoCliente,
     htmlRecordatorioNegocio,
     textoCliente,
+    textoFacturaCliente,
+    textoOrdenPedidoCliente,
     textoRecordatorioNegocio,
 } from './mensajeria.templates';
 import {
@@ -30,6 +37,25 @@ export interface AvisoEstadoInput {
     estado: string;
     fechaEntrega?: string;
     descripcion?: string;
+}
+
+export interface CorreoOrdenPedidoInput extends ContextoOrdenCorreo {
+    ordenId: string;
+    clienteId?: string | null;
+    correoCliente?: string | null;
+    pdfBuffer: Buffer;
+    pdfFilename: string;
+}
+
+export interface CorreoFacturaInput extends ContextoFacturaCorreo {
+    facturaId: string;
+    ordenId?: string | null;
+    clienteId?: string | null;
+    correoCliente?: string | null;
+    ridePdfBuffer: Buffer;
+    rideFilename: string;
+    xmlAutorizado?: string;
+    xmlFilename?: string;
 }
 
 @Injectable()
@@ -146,6 +172,156 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
         } finally {
             this.corriendoRecordatorios = false;
         }
+    }
+
+    /** Envío automático de Orden de Pedido (creación o actualización) con PDF adjunto al correo del cliente. */
+    async enviarCorreoOrdenPedido(input: CorreoOrdenPedidoInput) {
+        const correo = input.correoCliente?.trim();
+        const numeroFormateado = formatearNumeroOrden(input.numeroOrden);
+        const plantilla = input.esActualizacion ? 'orden_actualizada' : 'orden_creada';
+
+        if (!correo) {
+            await this.insertarLog({
+                cliente_id: input.clienteId ?? null,
+                orden_id: input.ordenId,
+                detalle_id: null,
+                tipo: 'ORDEN_PEDIDO',
+                telefono: '',
+                plantilla,
+                estado: 'OMITIDO',
+                intentos: 0,
+                error: 'Cliente sin correo registrado.',
+                payload: {
+                    canal: 'correo',
+                    numero_orden: numeroFormateado,
+                    es_actualizacion: Boolean(input.esActualizacion),
+                },
+            });
+            return { enviado: false, motivo: 'sin_correo' as const };
+        }
+
+        const asunto = input.esActualizacion
+            ? `Actualización de tu Orden de Pedido ${numeroFormateado} — Trajes El Buen Vestir`
+            : `Tu Orden de Pedido ${numeroFormateado} — Trajes El Buen Vestir`;
+
+        const resultado = await this.correo.enviar({
+            para: correo,
+            asunto,
+            html: htmlOrdenPedidoCliente(input),
+            texto: textoOrdenPedidoCliente(input),
+            adjuntos: [
+                {
+                    filename: input.pdfFilename,
+                    content: input.pdfBuffer,
+                    contentType: 'application/pdf',
+                },
+            ],
+        });
+
+        await this.insertarLog({
+            cliente_id: input.clienteId ?? null,
+            orden_id: input.ordenId,
+            detalle_id: null,
+            tipo: 'ORDEN_PEDIDO',
+            telefono: correo,
+            plantilla,
+            estado: resultado.ok ? 'ENVIADO' : (resultado.omitido ? 'OMITIDO' : 'ERROR'),
+            intentos: resultado.omitido ? 0 : 1,
+            error: resultado.ok ? null : (resultado.error ?? 'Error al enviar correo'),
+            provider_message_id: resultado.messageId ?? null,
+            payload: {
+                canal: 'correo',
+                correo,
+                numero_orden: numeroFormateado,
+                es_actualizacion: Boolean(input.esActualizacion),
+                adjunto: input.pdfFilename,
+            },
+        });
+
+        return {
+            enviado: resultado.ok,
+            motivo: resultado.ok ? 'ok' : (resultado.omitido ? 'omitido' : 'error'),
+            error: resultado.error,
+        };
+    }
+
+    /** Envío automático de Factura Electrónica autorizada (RIDE PDF + XML autorizado) al correo del cliente. */
+    async enviarCorreoFactura(input: CorreoFacturaInput) {
+        const correo = input.correoCliente?.trim();
+        if (!correo) {
+            await this.insertarLog({
+                cliente_id: input.clienteId ?? null,
+                orden_id: input.ordenId ?? null,
+                detalle_id: null,
+                tipo: 'FACTURA',
+                telefono: '',
+                plantilla: 'factura_cliente',
+                estado: 'OMITIDO',
+                intentos: 0,
+                error: 'Cliente sin correo registrado.',
+                payload: {
+                    canal: 'correo',
+                    factura_id: input.facturaId,
+                    numero_comprobante: input.numeroComprobante,
+                },
+            });
+            return { enviado: false, motivo: 'sin_correo' as const };
+        }
+
+        const adjuntos: CorreoAdjunto[] = [
+            {
+                filename: input.rideFilename,
+                content: input.ridePdfBuffer,
+                contentType: 'application/pdf',
+            },
+        ];
+        if (input.xmlAutorizado && input.xmlFilename) {
+            adjuntos.push({
+                filename: input.xmlFilename,
+                content: Buffer.from(input.xmlAutorizado, 'utf8'),
+                contentType: 'application/xml',
+            });
+        }
+
+        const incluyeXml = Boolean(input.xmlAutorizado && input.xmlFilename);
+        const contextoCorreo: ContextoFacturaCorreo = {
+            ...input,
+            incluyeXml,
+        };
+
+        const resultado = await this.correo.enviar({
+            para: correo,
+            asunto: `Factura Electrónica ${input.numeroComprobante} — Trajes El Buen Vestir`,
+            html: htmlFacturaCliente(contextoCorreo),
+            texto: textoFacturaCliente(contextoCorreo),
+            adjuntos,
+        });
+
+        await this.insertarLog({
+            cliente_id: input.clienteId ?? null,
+            orden_id: input.ordenId ?? null,
+            detalle_id: null,
+            tipo: 'FACTURA',
+            telefono: correo,
+            plantilla: 'factura_cliente',
+            estado: resultado.ok ? 'ENVIADO' : (resultado.omitido ? 'OMITIDO' : 'ERROR'),
+            intentos: resultado.omitido ? 0 : 1,
+            error: resultado.ok ? null : (resultado.error ?? 'Error al enviar correo'),
+            provider_message_id: resultado.messageId ?? null,
+            payload: {
+                canal: 'correo',
+                correo,
+                factura_id: input.facturaId,
+                numero_comprobante: input.numeroComprobante,
+                adjuntos: adjuntos.map((a) => a.filename),
+            },
+        });
+
+        return {
+            enviado: resultado.ok,
+            motivo: resultado.ok ? 'ok' : (resultado.omitido ? 'omitido' : 'error'),
+            error: resultado.error,
+        };
     }
 
     async reintentar(id: string) {

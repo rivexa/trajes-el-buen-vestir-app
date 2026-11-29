@@ -2,11 +2,18 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import nodemailer from 'nodemailer';
 
+export interface CorreoAdjunto {
+    filename: string;
+    content: Buffer | string;
+    contentType?: string;
+}
+
 export interface CorreoEnvio {
     para: string;
     asunto: string;
     html: string;
     texto?: string;
+    adjuntos?: CorreoAdjunto[];
 }
 
 export interface CorreoEnvioResultado {
@@ -56,6 +63,11 @@ export class CorreoClient {
                 subject: envio.asunto,
                 html: envio.html,
                 text: envio.texto,
+                attachments: envio.adjuntos?.map((a) => ({
+                    filename: a.filename,
+                    content: a.content,
+                    contentType: a.contentType,
+                })),
             });
             return { ok: true, messageId: info.messageId };
         } catch (err) {
