@@ -3,6 +3,7 @@ export const TIPOS_MENSAJE = [
     'TERMINADO',
     'RECORDATORIO',
     'FACTURA',
+    'ORDEN_PEDIDO',
 ] as const;
 
 export type TipoMensaje = (typeof TIPOS_MENSAJE)[number];
