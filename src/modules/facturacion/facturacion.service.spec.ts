@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { SupabaseService } from '../../config/supabase.service';
+import { MensajeriaService } from '../mensajeria/mensajeria.service';
 import { SriService } from '../sri/sri.service';
 import { FacturacionService } from './facturacion.service';
 
@@ -63,6 +64,9 @@ describe('FacturacionService', () => {
         procesarFacturaElectronica: jest.fn().mockResolvedValue(resultadoSriOk),
         consultarAutorizacion: jest.fn().mockResolvedValue(resultadoSriOk),
     };
+    const mensajeriaService = {
+        enviarCorreoFactura: jest.fn().mockResolvedValue({ enviado: true, motivo: 'ok' }),
+    };
 
     beforeEach(async () => {
         from = jest.fn();
@@ -71,6 +75,7 @@ describe('FacturacionService', () => {
                 FacturacionService,
                 { provide: SupabaseService, useValue: { getClient: () => ({ from }) } },
                 { provide: SriService, useValue: sriService },
+                { provide: MensajeriaService, useValue: mensajeriaService },
             ],
         }).compile();
 
@@ -78,6 +83,7 @@ describe('FacturacionService', () => {
         jest.clearAllMocks();
         sriService.procesarFacturaElectronica.mockResolvedValue(resultadoSriOk);
         sriService.consultarAutorizacion.mockResolvedValue(resultadoSriOk);
+        mensajeriaService.enviarCorreoFactura.mockResolvedValue({ enviado: true, motivo: 'ok' });
     });
 
     it('debe construirse con el mock de Supabase', () => {

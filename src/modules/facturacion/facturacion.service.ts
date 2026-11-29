@@ -13,6 +13,7 @@ import { CreateFacturaDto, FacturaDetalleDto } from './dto/factura.dto';
 import { acotarPaginacionFacturas, clasificarBusquedaFactura } from './facturacion.consulta';
 import { redondearDinero, subtotalDetalles } from './facturacion.dinero';
 import { SriService } from '../sri/sri.service';
+import { MensajeriaService } from '../mensajeria/mensajeria.service';
 import { FacturaSRIDto, ResultadoSri } from '../sri/sri.interface';
 import { esXmlComprobanteFactura } from '../sri/sri.respuesta';
 import { parsearRideDesdeXml } from './ride/ride.parser';
@@ -29,7 +30,8 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
 
     constructor(
         private readonly supabaseService: SupabaseService,
-        private readonly sriService: SriService
+        private readonly sriService: SriService,
+        private readonly mensajeriaService: MensajeriaService,
     ) { }
 
     onModuleInit() {
@@ -195,7 +197,13 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
         }
 
         try {
-            await this.persistirResultadoSri(factura.id, secuencialFormateado, resultadoSri);
+            await this.persistirResultadoSri(factura.id, secuencialFormateado, resultadoSri, {
+                clienteId: cliente.id,
+                ordenId: ordenes[0]?.id ?? null,
+                nombreCliente: `${cliente.nombres} ${cliente.apellidos}`.trim(),
+                correoCliente: cliente.correo ?? null,
+                total,
+            });
         } catch (persistError: any) {
             this.logger.error(
                 `SRI respondió (${resultadoSri.estado}) pero no se pudo persistir factura ${factura.id}: ${persistError?.message || persistError}`,
@@ -360,7 +368,13 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
                     claveAcceso: claveGuardada,
                     xmlFirmado,
                 });
-                await this.persistirResultadoSri(factura.id, secuencialFormateado, resultadoSri);
+                await this.persistirResultadoSri(factura.id, secuencialFormateado, resultadoSri, {
+                    clienteId: factura.cliente_id,
+                    ordenId: factura.orden_id ?? null,
+                    nombreCliente: `${factura.clientes?.nombres ?? ''} ${factura.clientes?.apellidos ?? ''}`.trim(),
+                    correoCliente: factura.clientes?.correo ?? null,
+                    total: Number(factura.total_factura ?? factura.subtotal_factura ?? 0),
+                });
                 return { mensaje: 'Consulta de autorización finalizada', sri: resultadoSri };
             } catch (sriError: any) {
                 await supabase.from('facturas').update({
@@ -398,7 +412,13 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
 
         try {
             const resultadoSri = await this.sriService.procesarFacturaElectronica(sriDto);
-            await this.persistirResultadoSri(factura.id, secuencialFormateado, resultadoSri);
+            await this.persistirResultadoSri(factura.id, secuencialFormateado, resultadoSri, {
+                clienteId: factura.cliente_id,
+                ordenId: factura.orden_id ?? null,
+                nombreCliente: `${factura.clientes?.nombres ?? ''} ${factura.clientes?.apellidos ?? ''}`.trim(),
+                correoCliente: factura.clientes?.correo ?? null,
+                total: Number(factura.total_factura ?? factura.subtotal_factura ?? 0),
+            });
             return { mensaje: 'Reintento finalizado', sri: resultadoSri };
         } catch (sriError: any) {
             await supabase.from('facturas').update({
@@ -463,6 +483,13 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
         facturaId: string,
         secuencialFormateado: string,
         resultado: ResultadoSri,
+        contextoCorreo?: {
+            clienteId?: string | null;
+            ordenId?: string | null;
+            nombreCliente: string;
+            correoCliente?: string | null;
+            total: number;
+        },
     ) {
         const estadoLocal =
             resultado.estado === 'AUTORIZADO' ? 'AUTORIZADO'
@@ -481,6 +508,72 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
         }).eq('id', facturaId);
 
         if (error) this.falloPersistencia(error, 'No se pudo guardar el resultado del SRI.');
+
+        if (estadoLocal === 'AUTORIZADO') {
+            await this.notificarFacturaAutorizada(facturaId, secuencialFormateado, resultado, contextoCorreo);
+        }
+    }
+
+    private async notificarFacturaAutorizada(
+        facturaId: string,
+        secuencialFormateado: string,
+        resultado: ResultadoSri,
+        contexto?: {
+            clienteId?: string | null;
+            ordenId?: string | null;
+            nombreCliente: string;
+            correoCliente?: string | null;
+            total: number;
+        },
+    ) {
+        try {
+            const xml = resultado.xmlAutorizado ?? resultado.xmlFirmado;
+            if (!esXmlComprobanteFactura(xml)) return;
+
+            let datos = contexto;
+            if (!datos) {
+                const factura = await this.obtenerPorId(facturaId);
+                const cliente = Array.isArray(factura.clientes) ? factura.clientes[0] : factura.clientes;
+                datos = {
+                    clienteId: factura.cliente_id ?? null,
+                    ordenId: factura.orden_id ?? null,
+                    nombreCliente: `${cliente?.nombres ?? ''} ${cliente?.apellidos ?? ''}`.trim(),
+                    correoCliente: cliente?.correo ?? null,
+                    total: Number(factura.total_factura ?? factura.subtotal_factura ?? 0),
+                };
+            }
+
+            const ride = await parsearRideDesdeXml(xml!);
+            if (!ride.claveAcceso && resultado.claveAcceso) {
+                ride.claveAcceso = resultado.claveAcceso;
+            }
+            const ridePdfBuffer = await generarRidePdf(ride);
+            const estab = ride.estab || '001';
+            const ptoEmi = ride.ptoEmi || '001';
+            const secuencial = ride.secuencial || secuencialFormateado;
+            const numeroComprobante = ride.numeroComprobante || `${estab}-${ptoEmi}-${secuencial}`;
+            const baseNombre = `${estab}-${ptoEmi}-${secuencial}`;
+
+            await this.mensajeriaService.enviarCorreoFactura({
+                facturaId,
+                ordenId: datos.ordenId ?? null,
+                clienteId: datos.clienteId ?? null,
+                correoCliente: datos.correoCliente ?? null,
+                nombreCliente: datos.nombreCliente || ride.razonSocialComprador || 'cliente',
+                numeroComprobante,
+                claveAcceso: ride.claveAcceso || resultado.claveAcceso || '',
+                fechaEmision: ride.fechaEmision || '',
+                total: Number(ride.importeTotal || datos.total || 0),
+                ridePdfBuffer,
+                rideFilename: `RIDE-${baseNombre}.pdf`,
+                xmlAutorizado: xml,
+                xmlFilename: `FACTURA-${baseNombre}.xml`,
+            });
+        } catch (err) {
+            this.logger.warn(
+                `Envío de correo falló para factura ${facturaId} (no se revierte la autorización): ${err instanceof Error ? err.message : err}`,
+            );
+        }
     }
 
     private async marcarErrorConexion(facturaId: string, mensaje: string) {

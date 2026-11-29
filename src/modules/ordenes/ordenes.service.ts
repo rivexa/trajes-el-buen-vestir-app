@@ -1,7 +1,9 @@
 import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { SupabaseService } from '../../config/supabase.service';
 import { MensajeriaService } from '../mensajeria/mensajeria.service';
+import { formatearNumeroOrden } from '../mensajeria/mensajeria.templates';
 import { CreateOrdenDto, OrdenDetalleDto } from './dto/orden.dto';
+import { generarOrdenPdf } from './orden.pdf';
 import { lineasTodasAnuladas, normalizarTipoItem } from './ordenes.dominio';
 import {
     ORDENES_LIMITE_POR_DEFECTO,
@@ -151,7 +153,9 @@ export class OrdenesService {
             }, abonoInicial);
         }
 
-        return this.obtenerOrden(orden.id);
+        const ordenCompleta = await this.obtenerOrden(orden.id);
+        await this.notificarCorreoOrden(ordenCompleta, false);
+        return ordenCompleta;
     }
 
     async obtenerOrden(id: string) {
@@ -161,7 +165,7 @@ export class OrdenesService {
             .from('ordenes_pedido')
             .select(`
                 *,
-                clientes (nombres, apellidos, cedula_ruc, telefono),
+                clientes (nombres, apellidos, cedula_ruc, telefono, correo),
                 orden_detalles (*),
                 orden_pagos (*)
             `)
@@ -243,7 +247,91 @@ export class OrdenesService {
 
         if (detallesError) this.falloPersistencia(detallesError, 'No se pudieron actualizar los detalles de la orden.');
 
-        return this.obtenerOrden(id);
+        const ordenActualizada = await this.obtenerOrden(id);
+        await this.notificarCorreoOrden(ordenActualizada, true);
+        return ordenActualizada;
+    }
+
+    async generarPdfOrden(id: string): Promise<{ buffer: Buffer; filename: string }> {
+        const orden = await this.obtenerOrden(id);
+        return this.construirPdfOrden(orden);
+    }
+
+    private async construirPdfOrden(orden: any): Promise<{ buffer: Buffer; filename: string }> {
+        const cliente = Array.isArray(orden.clientes) ? orden.clientes[0] : orden.clientes;
+        const numeroFormateado = formatearNumeroOrden(orden.numero_orden ?? orden.id);
+        const subtotal = Number(orden.subtotal ?? 0);
+        const abono = Number(orden.abono ?? 0);
+        const saldo = orden.saldo !== undefined && orden.saldo !== null
+            ? Number(orden.saldo)
+            : Math.max(0, subtotal - abono);
+
+        const buffer = await generarOrdenPdf({
+            numeroOrden: orden.numero_orden ?? orden.id,
+            fechaCreacion: orden.fecha_creacion,
+            cliente: {
+                nombres: cliente?.nombres ?? '',
+                apellidos: cliente?.apellidos ?? '',
+                cedulaRuc: cliente?.cedula_ruc ?? null,
+                telefono: cliente?.telefono ?? null,
+                correo: cliente?.correo ?? null,
+            },
+            subtotal,
+            abono,
+            saldo,
+            detalles: (orden.orden_detalles ?? []).map((item: any) => ({
+                descripcion: item.descripcion,
+                tipo_item: item.tipo_item,
+                cantidad: Number(item.cantidad ?? 1),
+                precio_unitario: Number(item.precio_unitario ?? 0),
+                estado: item.estado,
+                fecha_entrega: item.fecha_entrega,
+            })),
+        });
+
+        return {
+            buffer,
+            filename: `Comprobante_${numeroFormateado}.pdf`,
+        };
+    }
+
+    private async notificarCorreoOrden(orden: any, esActualizacion: boolean) {
+        try {
+            const cliente = Array.isArray(orden.clientes) ? orden.clientes[0] : orden.clientes;
+            const { buffer, filename } = await this.construirPdfOrden(orden);
+            const subtotal = Number(orden.subtotal ?? 0);
+            const abono = Number(orden.abono ?? 0);
+            const saldo = orden.saldo !== undefined && orden.saldo !== null
+                ? Number(orden.saldo)
+                : Math.max(0, subtotal - abono);
+
+            await this.mensajeriaService.enviarCorreoOrdenPedido({
+                ordenId: orden.id,
+                clienteId: orden.cliente_id ?? null,
+                correoCliente: cliente?.correo ?? null,
+                nombreCliente: `${cliente?.nombres ?? ''} ${cliente?.apellidos ?? ''}`.trim(),
+                numeroOrden: orden.numero_orden ?? orden.id,
+                esActualizacion,
+                fechaEmision: orden.fecha_creacion,
+                subtotal,
+                abono,
+                saldo,
+                detalles: (orden.orden_detalles ?? []).map((item: any) => ({
+                    descripcion: item.descripcion,
+                    tipoItem: item.tipo_item,
+                    cantidad: Number(item.cantidad ?? 1),
+                    precioUnitario: Number(item.precio_unitario ?? 0),
+                    estado: item.estado,
+                    fechaEntrega: item.fecha_entrega ? String(item.fecha_entrega).slice(0, 10) : undefined,
+                })),
+                pdfBuffer: buffer,
+                pdfFilename: filename,
+            });
+        } catch (err) {
+            this.logger.warn(
+                `Envío de correo falló para orden ${orden?.id} (no se revierte la orden): ${err instanceof Error ? err.message : err}`,
+            );
+        }
     }
 
     async eliminarOrden(id: string) {
