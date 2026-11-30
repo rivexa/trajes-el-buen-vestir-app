@@ -14,7 +14,7 @@ import { acotarPaginacionFacturas, clasificarBusquedaFactura } from './facturaci
 import { redondearDinero, subtotalDetalles } from './facturacion.dinero';
 import { SriService } from '../sri/sri.service';
 import { MensajeriaService } from '../mensajeria/mensajeria.service';
-import { FacturaSRIDto, ResultadoSri } from '../sri/sri.interface';
+import { FacturaSRIDto, NotaCreditoSRIDto, ResultadoSri } from '../sri/sri.interface';
 import { esXmlComprobanteFactura } from '../sri/sri.respuesta';
 import { parsearRideDesdeXml } from './ride/ride.parser';
 import { generarRidePdf } from './ride/ride.pdf';
@@ -367,10 +367,198 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
         const { error } = await supabase.from('facturas').update({ estado_sri: 'ANULADA' }).eq('id', id);
         if (error) this.falloPersistencia(error, 'No se pudo anular la factura.');
 
+        await this.restaurarOrdenesDeFactura(id);
+
+        return { mensaje: 'Factura anulada. Las órdenes asociadas recuperaron su saldo pendiente.' };
+    }
+
+    async obtenerNotasCredito(facturaId: string) {
+        const supabase = this.supabaseService.getClient();
+        const { data, error } = await supabase
+            .from('notas_credito')
+            .select('*')
+            .eq('factura_id', facturaId)
+            .order('fecha_emision', { ascending: false });
+
+        if (error) this.falloPersistencia(error, 'No se pudieron consultar las notas de crédito.');
+        return { data: data ?? [] };
+    }
+
+    async emitirNotaCredito(facturaId: string, motivoRaw?: string) {
+        const supabase = this.supabaseService.getClient();
+        const factura = await this.obtenerPorId(facturaId);
+
+        if (factura.estado_sri !== 'AUTORIZADO') {
+            throw new ConflictException(
+                'Solo se puede emitir nota de crédito para facturas autorizadas por el SRI. Si no está autorizada, anúlala directamente.',
+            );
+        }
+
+        const { data: existentes, error: errExistentes } = await supabase
+            .from('notas_credito')
+            .select('id, estado_sri')
+            .eq('factura_id', facturaId)
+            .in('estado_sri', ['AUTORIZADO', 'PROCESANDO'])
+            .limit(1);
+
+        if (errExistentes) {
+            this.falloPersistencia(errExistentes, 'No se pudo verificar si ya existe una nota de crédito.');
+        }
+        if ((existentes ?? []).length > 0) {
+            throw new ConflictException('Esta factura ya tiene una nota de crédito autorizada o en proceso.');
+        }
+
+        const cliente = Array.isArray(factura.clientes) ? factura.clientes[0] : factura.clientes;
+        if (!cliente) {
+            throw new NotFoundException('No se encontraron los datos del cliente de la factura.');
+        }
+
+        const detalles = (factura.factura_detalles ?? []) as Array<{
+            descripcion: string;
+            cantidad: number;
+            precio_unitario: number;
+        }>;
+        if (detalles.length === 0) {
+            throw new BadRequestException('La factura no tiene detalles para generar la nota de crédito.');
+        }
+
+        const motivo = (motivoRaw || 'Anulación de factura').trim().slice(0, 300);
+        const subtotal = redondearDinero(Number(factura.subtotal_factura ?? factura.total_factura ?? 0));
+        const total = redondearDinero(Number(factura.total_factura ?? subtotal));
+
+        const { data: nc, error: errNc } = await supabase
+            .from('notas_credito')
+            .insert([{
+                factura_id: factura.id,
+                cliente_id: factura.cliente_id,
+                motivo,
+                subtotal,
+                total,
+                estado_sri: 'PROCESANDO',
+            }])
+            .select()
+            .single();
+
+        if (errNc || !nc) {
+            this.falloPersistencia(errNc ?? { message: 'Sin respuesta al insertar nota de crédito.' }, 'No se pudo registrar la nota de crédito.');
+        }
+
+        const secuencialNc = String(nc.secuencial_local || 1).padStart(9, '0');
+        const secuencialFactura = String(factura.numero_factura_sri || factura.secuencial_local || 1).padStart(9, '0');
+        const numDocModificado = `001-001-${secuencialFactura}`;
+        const fechaEmisionDocSustento = this.formatearFechaSri(factura.fecha_emision);
+
+        const identificacion = String(cliente.cedula_ruc || '').trim();
+        const tipoIdentificacion = identificacion.length === 13 ? '04' : (identificacion.length === 10 ? '05' : '06');
+
+        const ncDto: NotaCreditoSRIDto = {
+            secuencial: secuencialNc,
+            cliente: {
+                tipoIdentificacion,
+                razonSocial: `${cliente.nombres ?? ''} ${cliente.apellidos ?? ''}`.trim(),
+                identificacion,
+                direccion: cliente.direccion || 'Quito, Ecuador',
+                email: cliente.correo || undefined,
+            },
+            subtotal,
+            numDocModificado,
+            fechaEmisionDocSustento,
+            motivo,
+            items: detalles.map((d, index) => ({
+                codigoPrincipal: `P-${(index + 1).toString().padStart(3, '0')}`,
+                descripcion: d.descripcion,
+                cantidad: Number(d.cantidad),
+                precioUnitario: redondearDinero(Number(d.precio_unitario)),
+                descuento: 0,
+            })),
+        };
+
+        let resultadoSri: ResultadoSri;
+        try {
+            resultadoSri = await this.sriService.procesarNotaCreditoElectronica(ncDto);
+        } catch (sriError: any) {
+            await supabase.from('notas_credito').update({
+                estado_sri: 'ERROR_CONEXION',
+                mensaje_sri: sriError?.message || 'Error desconocido al firmar o transmitir la nota de crédito.',
+            }).eq('id', nc.id);
+            return {
+                mensaje: 'Nota de crédito registrada localmente, falló la conexión con el SRI.',
+                nota_credito: { ...nc, estado_sri: 'ERROR_CONEXION' },
+                sri: { exito: false, estado: 'ERROR_CONEXION' },
+            };
+        }
+
+        const estadoLocal =
+            resultadoSri.estado === 'AUTORIZADO' ? 'AUTORIZADO'
+                : resultadoSri.estado === 'PENDIENTE' ? 'PROCESANDO'
+                    : resultadoSri.estado === 'ERROR_CONEXION' ? 'ERROR_CONEXION'
+                        : 'RECHAZADO';
+
+        const { data: ncActualizada, error: errUpNc } = await supabase
+            .from('notas_credito')
+            .update({
+                estado_sri: estadoLocal,
+                numero_nota_credito_sri: secuencialNc,
+                clave_acceso_sri: resultadoSri.claveAcceso,
+                xml_url: resultadoSri.xmlAutorizado ?? resultadoSri.xmlFirmado,
+                mensaje_sri: resultadoSri.mensaje
+                    ?? (resultadoSri.exito ? 'Autorizado' : 'Rechazado por validaciones del SRI.'),
+            })
+            .eq('id', nc.id)
+            .select()
+            .single();
+
+        if (errUpNc) {
+            this.logger.error(`SRI respondió para nota de crédito ${nc.id} pero no se pudo actualizar: ${errUpNc.message}`);
+        }
+
+        if (estadoLocal === 'AUTORIZADO') {
+            const { error: errAnular } = await supabase
+                .from('facturas')
+                .update({ estado_sri: 'ANULADA' })
+                .eq('id', factura.id);
+            if (errAnular) {
+                this.falloPersistencia(errAnular, 'La nota de crédito se autorizó, pero no se pudo marcar la factura como anulada.');
+            }
+            await this.restaurarOrdenesDeFactura(factura.id);
+        }
+
+        return {
+            mensaje: estadoLocal === 'AUTORIZADO'
+                ? 'Nota de crédito autorizada por el SRI. Factura anulada y órdenes restauradas.'
+                : (resultadoSri.mensaje || 'Nota de crédito procesada, pendiente o rechazada por el SRI.'),
+            nota_credito: ncActualizada ?? { ...nc, estado_sri: estadoLocal },
+            sri: resultadoSri,
+        };
+    }
+
+    private formatearFechaSri(valor?: string | null): string {
+        if (valor) {
+            const d = new Date(valor);
+            if (!Number.isNaN(d.getTime())) {
+                const partes = new Intl.DateTimeFormat('en-GB', {
+                    timeZone: 'America/Guayaquil',
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric',
+                }).format(d);
+                return partes;
+            }
+        }
+        return new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'America/Guayaquil',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+        }).format(new Date());
+    }
+
+    private async restaurarOrdenesDeFactura(facturaId: string) {
+        const supabase = this.supabaseService.getClient();
         const { data: ordenesAfectadas, error: errorOrdenes } = await supabase
             .from('ordenes_pedido')
             .select('id, abono_antes_facturar')
-            .eq('factura_id', id);
+            .eq('factura_id', facturaId);
 
         if (errorOrdenes) this.falloPersistencia(errorOrdenes, 'No se pudieron restaurar las órdenes de la factura.');
 
@@ -397,8 +585,6 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
                 this.falloPersistencia(errorRestaurar, 'No se pudo devolver la orden a su saldo anterior.');
             }
         }
-
-        return { mensaje: 'Factura anulada. Las órdenes asociadas recuperaron su saldo pendiente.' };
     }
 
     async reintentarSri(id: string) {

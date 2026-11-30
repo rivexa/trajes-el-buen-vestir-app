@@ -80,3 +80,11 @@ export class CreateFacturaDto {
     @Type(() => FacturaDetalleDto)
     detalles?: FacturaDetalleDto[];
 }
+
+export class CreateNotaCreditoDto {
+    @Transform(({ value }) => recortarOpcional(value))
+    @IsOptional()
+    @IsString({ message: 'El motivo debe ser texto.' })
+    @MaxLength(300, { message: 'El motivo no puede superar los 300 caracteres.' })
+    motivo?: string;
+}

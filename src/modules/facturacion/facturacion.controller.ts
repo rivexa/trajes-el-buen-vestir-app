@@ -11,7 +11,7 @@ import {
     ParseUUIDPipe,
     StreamableFile,
 } from '@nestjs/common';
-import { CreateFacturaDto } from './dto/factura.dto';
+import { CreateFacturaDto, CreateNotaCreditoDto } from './dto/factura.dto';
 import { FACTURAS_LIMITE_POR_DEFECTO, FACTURAS_PAGINA_MINIMA } from './facturacion.consulta';
 import { FacturacionService } from './facturacion.service';
 
@@ -55,6 +55,19 @@ export class FacturacionController {
     @Post(':id/reenviar-correo')
     async reenviarCorreo(@Param('id', ParseUUIDPipe) id: string) {
         return this.facturacionService.reenviarCorreoFactura(id);
+    }
+
+    @Post(':id/nota-credito')
+    async emitirNotaCredito(
+        @Param('id', ParseUUIDPipe) id: string,
+        @Body() body: CreateNotaCreditoDto,
+    ) {
+        return this.facturacionService.emitirNotaCredito(id, body?.motivo);
+    }
+
+    @Get(':id/notas-credito')
+    async obtenerNotasCredito(@Param('id', ParseUUIDPipe) id: string) {
+        return this.facturacionService.obtenerNotasCredito(id);
     }
 
     @Delete(':id')
