@@ -147,7 +147,6 @@ describe('FacturacionService', () => {
         await service.emitirFactura({
             cliente_id: CLIENTE_ID,
             orden_id: ORDEN_ID,
-            detalles: [{ descripcion: 'Ítem inventado', cantidad: 1, precio_unitario: 1 }],
         });
 
         expect(detalles.insert).toHaveBeenCalledWith([expect.objectContaining({
@@ -618,5 +617,76 @@ describe('FacturacionService', () => {
             xmlFirmado,
         });
         expect(sriService.procesarFacturaElectronica).not.toHaveBeenCalled();
+    });
+
+    it('permite facturar varias órdenes combinadas con ítems de venta directa', async () => {
+        const ordenesQuery = consultaSupabase(
+            {
+                data: [
+                    {
+                        id: ORDEN_ID,
+                        cliente_id: CLIENTE_ID,
+                        factura_id: null,
+                        subtotal: 200,
+                        abono: 50,
+                        saldo: 150,
+                        orden_detalles: [detalleOrden],
+                    },
+                    {
+                        id: OTRA_ORDEN,
+                        cliente_id: CLIENTE_ID,
+                        factura_id: null,
+                        subtotal: 80,
+                        abono: 0,
+                        saldo: 80,
+                        orden_detalles: [
+                            {
+                                tipo_item: 'Arreglos',
+                                estado: 'Terminado',
+                                descripcion: 'Bastilla pantalón',
+                                cantidad: 1,
+                                precio_unitario: 80,
+                            },
+                        ],
+                    },
+                ],
+                error: null,
+            },
+            { data: { id: ORDEN_ID }, error: null },
+            { data: { id: OTRA_ORDEN }, error: null },
+        );
+        const facturasQuery = consultaSupabase(
+            { data: { id: FACTURA_ID, secuencial_local: 15, subtotal_factura: 305, total_factura: 305 }, error: null },
+            { data: null, error: null },
+        );
+        const facturaDetallesQuery = consultaSupabase({ data: null, error: null });
+
+        from.mockImplementation((tabla: string) => {
+            if (tabla === 'clientes') return consultaSupabase({ data: cliente, error: null });
+            if (tabla === 'ordenes_pedido') return ordenesQuery;
+            if (tabla === 'facturas') return facturasQuery;
+            return facturaDetallesQuery;
+        });
+
+        await service.emitirFactura({
+            cliente_id: CLIENTE_ID,
+            orden_ids: [ORDEN_ID, OTRA_ORDEN],
+            detalles: [
+                { descripcion: 'Corbata seda (venta directa)', cantidad: 1, precio_unitario: 25 },
+            ],
+            metodo_pago: 'Efectivo',
+        });
+
+        expect(facturasQuery.insert).toHaveBeenCalledWith([
+            expect.objectContaining({
+                subtotal_factura: 305,
+                total_factura: 305,
+            }),
+        ]);
+        expect(facturaDetallesQuery.insert).toHaveBeenCalledWith([
+            expect.objectContaining({ descripcion: 'Traje de lino', precio_unitario: 200 }),
+            expect.objectContaining({ descripcion: 'Bastilla pantalón', precio_unitario: 80 }),
+            expect.objectContaining({ descripcion: 'Corbata seda (venta directa)', precio_unitario: 25 }),
+        ]);
     });
 });
