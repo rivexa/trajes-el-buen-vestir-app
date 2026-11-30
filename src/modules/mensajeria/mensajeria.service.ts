@@ -16,6 +16,7 @@ import {
     htmlFacturaCliente,
     htmlListoParaPruebaCliente,
     htmlOrdenPedidoCliente,
+    htmlPedidoTerminadoCliente,
     htmlRecordatorioNegocio,
     textoCliente,
     textoFacturaCliente,
@@ -114,6 +115,10 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
             return { enviado: false, motivo: 'sin_contexto' as const };
         }
 
+        if (tipo === 'TERMINADO' && !contexto.ordenCompletaTerminada) {
+            return { enviado: false, motivo: 'orden_incompleta' as const };
+        }
+
         const texto = textoCliente(tipo, contexto.plantilla);
         const resultadoWa = await this.enviarWhatsAppClienteYRegistrar({
             tipo,
@@ -137,6 +142,20 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
             } catch (err) {
                 this.logger.warn(
                     `Correo Listo para Prueba falló para orden ${input.ordenId}: ${err instanceof Error ? err.message : err}`,
+                );
+            }
+        } else if (tipo === 'TERMINADO' && contexto.correoRaw) {
+            try {
+                const numeroFormateado = formatearNumeroOrden(contexto.plantilla.numeroOrden);
+                await this.correo.enviar({
+                    para: contexto.correoRaw,
+                    asunto: `Tu pedido ${numeroFormateado} está listo para retirar — Trajes El Buen Vestir`,
+                    html: htmlPedidoTerminadoCliente(contexto.plantilla),
+                    texto,
+                });
+            } catch (err) {
+                this.logger.warn(
+                    `Correo Pedido Terminado falló para orden ${input.ordenId}: ${err instanceof Error ? err.message : err}`,
                 );
             }
         }
@@ -655,7 +674,7 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
     ) {
         const { data, error } = await this.supabase.getClient()
             .from('ordenes_pedido')
-            .select('id, numero_orden, cliente_id, clientes(id, nombres, apellidos, telefono, correo), orden_detalles(id, fecha_entrega, descripcion)')
+            .select('id, numero_orden, cliente_id, clientes(id, nombres, apellidos, telefono, correo), orden_detalles(id, estado, fecha_entrega, descripcion)')
             .eq('id', ordenId)
             .single();
 
@@ -669,14 +688,23 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
         if (!cliente) return null;
 
         const detalles = lista(
-            data.orden_detalles as unknown as Array<{ id: string; fecha_entrega?: string; descripcion?: string }> | null,
+            data.orden_detalles as unknown as Array<{
+                id: string;
+                estado?: string;
+                fecha_entrega?: string;
+                descripcion?: string;
+            }> | null,
         );
         const detalle = detalles.find((d) => d.id === detalleId);
+        const activos = detalles.filter((d) => d.estado !== 'Anulada');
+        const ordenCompletaTerminada = activos.length > 0
+            && activos.every((d) => d.estado === 'Terminado' || d.estado === 'Entregado');
 
         return {
             clienteId: cliente.id,
             telefonoRaw: cliente.telefono,
             correoRaw: cliente.correo?.trim() || null,
+            ordenCompletaTerminada,
             plantilla: {
                 nombreCliente: `${cliente.nombres ?? ''} ${cliente.apellidos ?? ''}`.trim(),
                 numeroOrden: data.numero_orden,

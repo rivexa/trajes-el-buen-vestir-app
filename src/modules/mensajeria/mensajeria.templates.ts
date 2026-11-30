@@ -232,6 +232,37 @@ export function htmlListoParaPruebaCliente(ctx: ContextoPlantilla): string {
     });
 }
 
+export function htmlPedidoTerminadoCliente(ctx: ContextoPlantilla): string {
+    const orden = formatearNumeroOrden(ctx.numeroOrden);
+    const nombre = ctx.nombreCliente.trim() || 'cliente';
+
+    const contenido = `
+        <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:${COLOR.grisMarca};">
+            Hola <strong>${escapeHtml(nombre)}</strong>, nos alegra informarte que tu pedido
+            <strong>${escapeHtml(orden)}</strong> se encuentra <strong style="color:${COLOR.rojoMarca};">totalmente terminado y listo para retirar</strong>.
+        </p>
+
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;background:${COLOR.grisClaro};border:1px solid ${COLOR.borde};border-radius:6px;margin-bottom:18px;">
+            ${filaClaveValor('Orden de pedido', orden)}
+            ${filaClaveValor('Estado del pedido', 'Listo para retirar', COLOR.rojoMarca)}
+        </table>
+
+        <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${COLOR.grisMarca};">
+            Puedes acercarte a nuestro taller en horario de atención para retirar tu pedido completo.
+        </p>
+
+        <p style="margin:0;font-size:13px;line-height:1.6;color:${COLOR.textoSuave};">
+            Gracias por confiar en <strong>Trajes El Buen Vestir</strong>. Si deseas coordinar tu retiro, responde a este correo o escríbenos por WhatsApp.
+        </p>
+    `;
+
+    return envolverCorreoMarca({
+        etiqueta: 'PEDIDO LISTO PARA RETIRAR',
+        titulo: `Tu pedido ${orden} está listo para retirar`,
+        contenidoHtml: contenido,
+    });
+}
+
 export function textoFacturaCliente(ctx: ContextoFacturaCorreo): string {
     const nombre = ctx.nombreCliente.trim() || 'cliente';
     const adjuntosTexto = ctx.incluyeXml
