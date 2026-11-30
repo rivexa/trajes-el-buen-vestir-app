@@ -160,7 +160,7 @@ export class RegistrarPagoDto {
 
     @Transform(({ value }) => recortarOpcional(value))
     @IsOptional()
-    @IsIn(['Efectivo', 'Transferencia', 'Tarjeta de Crédito', 'Tarjeta de Débito'], {
+    @IsIn(['Efectivo', 'Transferencia', 'DeUna!', 'Tarjeta de Crédito', 'Tarjeta de Débito'], {
         message: 'El método de pago no es válido.',
     })
     metodo_pago?: string;
