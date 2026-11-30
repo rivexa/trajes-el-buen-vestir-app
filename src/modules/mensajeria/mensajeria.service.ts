@@ -29,7 +29,8 @@ import {
 import { normalizarTelefonoEc } from './telefono';
 import { WhatsAppClient } from './whatsapp.client';
 
-const INTERVALO_RECORDATORIOS_MS = 60 * 60 * 1000;
+const HORA_RECORDATORIOS_EC_DEFAULT = 8;
+const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 export interface AvisoEstadoInput {
     detalleId: string;
@@ -72,18 +73,29 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
     ) { }
 
     onModuleInit() {
-        this.timerRecordatorios = setInterval(() => {
-            void this.procesarRecordatorios().catch((err) => {
-                this.logger.error(`Job recordatorios: ${err instanceof Error ? err.message : err}`);
-            });
-        }, INTERVALO_RECORDATORIOS_MS);
-        setTimeout(() => {
-            void this.procesarRecordatorios().catch(() => undefined);
-        }, 15_000);
+        this.programarSiguienteRecordatorio();
     }
 
     onModuleDestroy() {
-        if (this.timerRecordatorios) clearInterval(this.timerRecordatorios);
+        if (this.timerRecordatorios) clearTimeout(this.timerRecordatorios);
+    }
+
+    private programarSiguienteRecordatorio() {
+        const horaRaw = Number(this.config.get<string>('RECORDATORIO_HORA_EC'));
+        const horaObjetivo = Number.isInteger(horaRaw) && horaRaw >= 0 && horaRaw <= 23
+            ? horaRaw
+            : HORA_RECORDATORIOS_EC_DEFAULT;
+        const esperaMs = this.msHastaProximaHoraEcuador(horaObjetivo);
+
+        this.timerRecordatorios = setTimeout(() => {
+            void this.procesarRecordatorios()
+                .catch((err) => {
+                    this.logger.error(`Job recordatorios: ${err instanceof Error ? err.message : err}`);
+                })
+                .finally(() => {
+                    this.programarSiguienteRecordatorio();
+                });
+        }, esperaMs);
     }
 
     /** Aviso WhatsApp al cliente al pasar a Listo para Prueba / Terminado. */
@@ -137,8 +149,8 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
 
             let procesados = 0;
             for (const linea of lineas ?? []) {
-                const ya = await this.yaEnvioExitoso(linea.id, 'RECORDATORIO');
-                if (ya) continue;
+                const previo = await this.buscarUltimoEnvio(linea.id, 'RECORDATORIO');
+                if (previo?.estado === 'ENVIADO') continue;
 
                 type ClienteEmb = { id: string; nombres?: string; apellidos?: string; telefono?: string };
                 type OrdenEmb = {
@@ -165,6 +177,7 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
                     ordenId: orden.id,
                     detalleId: linea.id,
                     ctx,
+                    registroPrevio: previo,
                 });
                 procesados += 1;
             }
@@ -411,9 +424,40 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
         ordenId: string;
         detalleId: string;
         ctx: ContextoPlantilla & { tipoItem?: string; estado?: string };
+        registroPrevio?: { id: string; intentos?: number | null } | null;
     }) {
         const resultado = await this.despacharRecordatorioNegocio(args.ctx);
         const telefonoNegocio = this.telefonoNegocio() || '';
+        const estado = resultado.ok ? 'ENVIADO' : (resultado.omitido ? 'OMITIDO' : 'ERROR');
+        const payload = {
+            destinatario: 'negocio',
+            contexto: args.ctx,
+            texto: textoRecordatorioNegocio(args.ctx),
+            ultimo_resultado: resultado.detalle,
+        };
+
+        if (args.registroPrevio?.id) {
+            const { data, error } = await this.supabase.getClient()
+                .from('mensaje_envios')
+                .update({
+                    telefono: telefonoNegocio,
+                    estado,
+                    intentos: Number(args.registroPrevio.intentos || 0) + (resultado.omitido ? 0 : 1),
+                    error: resultado.ok ? null : (resultado.error ?? 'Error'),
+                    provider_message_id: resultado.messageId ?? null,
+                    payload,
+                    updated_at: new Date().toISOString(),
+                })
+                .eq('id', args.registroPrevio.id)
+                .select()
+                .single();
+            if (error) {
+                this.logger.error(`No se pudo actualizar mensaje_envios [${error.code}] ${error.message}`);
+                return null;
+            }
+            return data;
+        }
+
         return this.insertarLog({
             cliente_id: args.clienteId,
             orden_id: args.ordenId,
@@ -421,16 +465,11 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
             tipo: 'RECORDATORIO',
             telefono: telefonoNegocio,
             plantilla: 'recordatorio_negocio',
-            estado: resultado.ok ? 'ENVIADO' : (resultado.omitido ? 'OMITIDO' : 'ERROR'),
-            intentos: 1,
+            estado,
+            intentos: resultado.omitido ? 0 : 1,
             error: resultado.ok ? null : (resultado.error ?? 'Error'),
             provider_message_id: resultado.messageId ?? null,
-            payload: {
-                destinatario: 'negocio',
-                contexto: args.ctx,
-                texto: textoRecordatorioNegocio(args.ctx),
-                ultimo_resultado: resultado.detalle,
-            },
+            payload,
         });
     }
 
@@ -551,7 +590,10 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
     }
 
     private telefonoNegocio(): string | null {
-        return normalizarTelefonoEc(this.config.get<string>('NEGOCIO_WHATSAPP'));
+        const raw = this.config.get<string>('NEGOCIO_WHATSAPP')?.trim();
+        if (!raw) return null;
+        if (raw.endsWith('@g.us')) return raw;
+        return normalizarTelefonoEc(raw);
     }
 
     private async insertarLog(fila: Record<string, unknown>) {
@@ -568,20 +610,23 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
         return data;
     }
 
-    private async yaEnvioExitoso(detalleId: string, tipo: TipoMensaje): Promise<boolean> {
+    private async buscarUltimoEnvio(
+        detalleId: string,
+        tipo: TipoMensaje,
+    ): Promise<{ id: string; estado: string; intentos?: number | null } | null> {
         const { data, error } = await this.supabase.getClient()
             .from('mensaje_envios')
-            .select('id')
+            .select('id, estado, intentos')
             .eq('detalle_id', detalleId)
             .eq('tipo', tipo)
-            .eq('estado', 'ENVIADO')
+            .order('created_at', { ascending: false })
             .limit(1);
 
         if (error) {
             this.logger.error(`No se pudo verificar envío previo [${error.code}] ${error.message}`);
-            return false;
+            return null;
         }
-        return (data?.length ?? 0) > 0;
+        return (data?.[0] as { id: string; estado: string; intentos?: number | null } | undefined) ?? null;
     }
 
     private async cargarContextoOrden(
@@ -619,6 +664,26 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
                 descripcionLinea: extras.descripcionLinea || detalle?.descripcion,
             } satisfies ContextoPlantilla,
         };
+    }
+
+    private msHastaProximaHoraEcuador(horaObjetivo: number): number {
+        const ahora = new Date();
+        const partes = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/Guayaquil',
+            hour12: false,
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+        }).formatToParts(ahora);
+        const h = Number(partes.find((p) => p.type === 'hour')?.value ?? 0) % 24;
+        const m = Number(partes.find((p) => p.type === 'minute')?.value ?? 0);
+        const s = Number(partes.find((p) => p.type === 'second')?.value ?? 0);
+
+        const actualSeg = h * 3600 + m * 60 + s;
+        const objetivoSeg = horaObjetivo * 3600;
+        let diffSeg = objetivoSeg - actualSeg;
+        if (diffSeg <= 0) diffSeg += 24 * 3600;
+        return Math.min(MAX_TIMEOUT_MS, Math.max(1000, diffSeg * 1000));
     }
 
     private fechaEcuadorMasDias(dias: number): string {

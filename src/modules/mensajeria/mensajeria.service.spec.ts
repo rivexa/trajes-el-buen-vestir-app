@@ -228,4 +228,42 @@ describe('MensajeriaService', () => {
             ],
         }));
     });
+
+    it('actualiza el registro previo de recordatorio en vez de duplicarlo si falló antes', async () => {
+        const lineas = consultaSupabase({
+            data: [{
+                id: 'd1',
+                orden_id: 'o1',
+                estado: 'En Confección',
+                fecha_entrega: '2099-01-01',
+                descripcion: 'Traje gris',
+                tipo_item: 'Confección a Medida',
+                ordenes_pedido: {
+                    id: 'o1',
+                    numero_orden: 9,
+                    cliente_id: 'c1',
+                    clientes: { id: 'c1', nombres: 'Luis', apellidos: 'Mora', telefono: '0999999999' },
+                },
+            }],
+            error: null,
+        });
+        const logsPrevio = consultaSupabase({ data: [{ id: 'm-prev', estado: 'ERROR', intentos: 1 }], error: null });
+        const logsUpdate = consultaSupabase({ data: { id: 'm-prev', estado: 'ENVIADO', intentos: 2 }, error: null });
+        let mensajeCalls = 0;
+        from.mockImplementation((tabla: string) => {
+            if (tabla === 'orden_detalles') return lineas;
+            mensajeCalls += 1;
+            return mensajeCalls === 1 ? logsPrevio : logsUpdate;
+        });
+        jest.spyOn(service as never, 'fechaEcuadorMasDias' as never).mockReturnValue('2099-01-01' as never);
+        correo.enviar.mockResolvedValue({ ok: true, messageId: 'mail.2' });
+        whatsapp.enviarTexto.mockResolvedValue({ ok: true, messageId: 'ev.3' });
+
+        await service.procesarRecordatorios();
+        expect(logsUpdate.update).toHaveBeenCalledWith(expect.objectContaining({
+            estado: 'ENVIADO',
+            intentos: 2,
+        }));
+        expect(logsUpdate.insert).not.toHaveBeenCalled();
+    });
 });
