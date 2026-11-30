@@ -55,7 +55,7 @@ type ClienteFila = {
     fecha_creacion: string | null;
 };
 
-const ESTADOS_ABIERTOS = new Set(['Pendiente', 'En Confección', 'Listo para Prueba']);
+const ESTADOS_ABIERTOS = new Set(['Pendiente', 'En Confección', 'Listo para Prueba', 'Terminado']);
 
 @Injectable()
 export class DashboardService {
@@ -83,6 +83,7 @@ export class DashboardService {
             Pendiente: 0,
             'En Confección': 0,
             'Listo para Prueba': 0,
+            Terminado: 0,
             Entregado: 0,
             Anulada: 0,
         };

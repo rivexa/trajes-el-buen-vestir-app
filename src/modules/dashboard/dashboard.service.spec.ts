@@ -148,6 +148,7 @@ describe('DashboardService', () => {
                 Pendiente: 1,
                 'En Confección': 1,
                 'Listo para Prueba': 0,
+                Terminado: 0,
                 Entregado: 1,
                 Anulada: 0,
             },
