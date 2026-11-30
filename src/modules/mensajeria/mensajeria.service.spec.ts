@@ -266,4 +266,36 @@ describe('MensajeriaService', () => {
         }));
         expect(logsUpdate.insert).not.toHaveBeenCalled();
     });
+
+    it('envía WhatsApp y correo HTML al cliente cuando pasa a Listo para Prueba', async () => {
+        const orden = consultaSupabase({
+            data: {
+                id: 'o1',
+                numero_orden: 15,
+                cliente_id: 'c1',
+                clientes: { id: 'c1', nombres: 'Ana', apellidos: 'Pérez', telefono: '0981112233', correo: 'ana@example.com' },
+                orden_detalles: [{ id: 'd1', fecha_entrega: '2026-12-05', descripcion: 'Traje gris a medida' }],
+            },
+            error: null,
+        });
+        const logs = consultaSupabase({ data: { id: 'm5', estado: 'ENVIADO' }, error: null });
+        from.mockImplementation((tabla: string) => (tabla === 'mensaje_envios' ? logs : orden));
+        whatsapp.enviarTexto.mockResolvedValue({ ok: true, messageId: 'ev.5' });
+        correo.enviar.mockResolvedValue({ ok: true, messageId: 'mail.5' });
+
+        await service.avisarPorEstado({
+            detalleId: 'd1',
+            ordenId: 'o1',
+            estado: 'Listo para Prueba',
+        });
+
+        expect(whatsapp.enviarTexto).toHaveBeenCalledWith(expect.objectContaining({
+            telefonoE164: '593981112233',
+        }));
+        expect(correo.enviar).toHaveBeenCalledWith(expect.objectContaining({
+            para: 'ana@example.com',
+            asunto: expect.stringContaining('lista para prueba (ORD-0015)'),
+            html: expect.stringContaining('TRAJES EL BUEN VESTIR'),
+        }));
+    });
 });

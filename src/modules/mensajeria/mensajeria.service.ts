@@ -14,6 +14,7 @@ import {
     ContextoOrdenCorreo,
     formatearNumeroOrden,
     htmlFacturaCliente,
+    htmlListoParaPruebaCliente,
     htmlOrdenPedidoCliente,
     htmlRecordatorioNegocio,
     textoCliente,
@@ -114,7 +115,7 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
         }
 
         const texto = textoCliente(tipo, contexto.plantilla);
-        return this.enviarWhatsAppClienteYRegistrar({
+        const resultadoWa = await this.enviarWhatsAppClienteYRegistrar({
             tipo,
             clienteId: contexto.clienteId,
             ordenId: input.ordenId,
@@ -123,6 +124,24 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
             ctx: contexto.plantilla,
             texto,
         });
+
+        if (tipo === 'LISTO_PARA_PRUEBA' && contexto.correoRaw) {
+            try {
+                const numeroFormateado = formatearNumeroOrden(contexto.plantilla.numeroOrden);
+                await this.correo.enviar({
+                    para: contexto.correoRaw,
+                    asunto: `Tu prenda está lista para prueba (${numeroFormateado}) — Trajes El Buen Vestir`,
+                    html: htmlListoParaPruebaCliente(contexto.plantilla),
+                    texto,
+                });
+            } catch (err) {
+                this.logger.warn(
+                    `Correo Listo para Prueba falló para orden ${input.ordenId}: ${err instanceof Error ? err.message : err}`,
+                );
+            }
+        }
+
+        return resultadoWa;
     }
 
     /**
@@ -636,7 +655,7 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
     ) {
         const { data, error } = await this.supabase.getClient()
             .from('ordenes_pedido')
-            .select('id, numero_orden, cliente_id, clientes(id, nombres, apellidos, telefono), orden_detalles(id, fecha_entrega, descripcion)')
+            .select('id, numero_orden, cliente_id, clientes(id, nombres, apellidos, telefono, correo), orden_detalles(id, fecha_entrega, descripcion)')
             .eq('id', ordenId)
             .single();
 
@@ -645,7 +664,7 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
             return null;
         }
 
-        type ClienteEmb = { id: string; nombres?: string; apellidos?: string; telefono?: string };
+        type ClienteEmb = { id: string; nombres?: string; apellidos?: string; telefono?: string; correo?: string };
         const cliente = uno(data.clientes as unknown as ClienteEmb | ClienteEmb[] | null);
         if (!cliente) return null;
 
@@ -657,6 +676,7 @@ export class MensajeriaService implements OnModuleInit, OnModuleDestroy {
         return {
             clienteId: cliente.id,
             telefonoRaw: cliente.telefono,
+            correoRaw: cliente.correo?.trim() || null,
             plantilla: {
                 nombreCliente: `${cliente.nombres ?? ''} ${cliente.apellidos ?? ''}`.trim(),
                 numeroOrden: data.numero_orden,

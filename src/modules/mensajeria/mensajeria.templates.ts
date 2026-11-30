@@ -199,6 +199,39 @@ export function htmlOrdenPedidoCliente(ctx: ContextoOrdenCorreo): string {
     });
 }
 
+export function htmlListoParaPruebaCliente(ctx: ContextoPlantilla): string {
+    const orden = formatearNumeroOrden(ctx.numeroOrden);
+    const nombre = ctx.nombreCliente.trim() || 'cliente';
+
+    const contenido = `
+        <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:${COLOR.grisMarca};">
+            Hola <strong>${escapeHtml(nombre)}</strong>, te informamos con gusto que tu prenda del pedido
+            <strong>${escapeHtml(orden)}</strong> ya está <strong style="color:${COLOR.rojoMarca};">lista para prueba</strong>.
+        </p>
+
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;background:${COLOR.grisClaro};border:1px solid ${COLOR.borde};border-radius:6px;margin-bottom:18px;">
+            ${filaClaveValor('Orden de pedido', orden)}
+            ${ctx.descripcionLinea ? filaClaveValor('Prenda / detalle', ctx.descripcionLinea) : ''}
+            ${ctx.fechaEntrega ? filaClaveValor('Fecha estimada de entrega', ctx.fechaEntrega) : ''}
+            ${filaClaveValor('Estado actual', 'Listo para Prueba', COLOR.rojoMarca)}
+        </table>
+
+        <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${COLOR.grisMarca};">
+            Puedes acercarte a nuestro taller para realizar la prueba y los ajustes finales de tu confección.
+        </p>
+
+        <p style="margin:0;font-size:13px;line-height:1.6;color:${COLOR.textoSuave};">
+            Si deseas coordinar tu horario de visita, responde a este correo o escríbenos por WhatsApp. ¡Te esperamos!
+        </p>
+    `;
+
+    return envolverCorreoMarca({
+        etiqueta: 'AVISO DE CONFECCIÓN',
+        titulo: `Tu prenda está lista para prueba (${orden})`,
+        contenidoHtml: contenido,
+    });
+}
+
 export function textoFacturaCliente(ctx: ContextoFacturaCorreo): string {
     const nombre = ctx.nombreCliente.trim() || 'cliente';
     const adjuntosTexto = ctx.incluyeXml
