@@ -175,9 +175,9 @@ describe('DashboardService', () => {
                 Transferencia: 120,
             },
             ingresos_por_categoria: {
-                venta: 200,
-                confeccion: 0,
-                arreglos: 0,
+                total: { venta: 200, confeccion: 0, arreglos: 0 },
+                facturas: { venta: 200, confeccion: 0, arreglos: 0 },
+                ordenes: { venta: 0, confeccion: 0, arreglos: 0 },
             },
         });
         expect(resumen.clientes.total).toBe(2);
@@ -228,6 +228,21 @@ describe('DashboardService', () => {
                         { tipo_item: 'Arreglos', estado: 'Entregado', cantidad: 1, precio_unitario: 80 },
                     ],
                 },
+                {
+                    id: 'o3',
+                    cliente_id: CLIENTE_B,
+                    estado: 'En Confección',
+                    subtotal: 170,
+                    abono: 50,
+                    saldo: 120,
+                    fecha_creacion: '2026-03-08T15:00:00.000Z',
+                    fecha_entrega_estimada: '2026-03-18',
+                    factura_id: null,
+                    orden_detalles: [
+                        { tipo_item: 'Confección a Medida', estado: 'En Confección', cantidad: 1, precio_unitario: 120 },
+                        { tipo_item: 'Venta', estado: 'Pendiente', cantidad: 1, precio_unitario: 50 },
+                    ],
+                },
             ],
             error: null,
         });
@@ -258,9 +273,21 @@ describe('DashboardService', () => {
 
         expect(resumen.ventas.total_facturado_autorizado).toBe(455);
         expect(resumen.ventas.ingresos_por_categoria).toEqual({
-            venta: 75,
-            confeccion: 300,
-            arreglos: 80,
+            total: {
+                venta: 125,
+                confeccion: 420,
+                arreglos: 80,
+            },
+            facturas: {
+                venta: 75,
+                confeccion: 300,
+                arreglos: 80,
+            },
+            ordenes: {
+                venta: 50,
+                confeccion: 120,
+                arreglos: 0,
+            },
         });
     });
 });

@@ -129,7 +129,12 @@ export class DashboardService {
         let totalFacturadoAutorizado = 0;
         const mixMetodoPago: Record<string, number> = {};
         const facturacionPorCliente = new Map<string, number>();
-        const ingresosPorCategoria: Record<CategoriaIngreso, number> = {
+        const ingresosFacturas: Record<CategoriaIngreso, number> = {
+            venta: 0,
+            confeccion: 0,
+            arreglos: 0,
+        };
+        const ingresosOrdenes: Record<CategoriaIngreso, number> = {
             venta: 0,
             confeccion: 0,
             arreglos: 0,
@@ -137,10 +142,24 @@ export class DashboardService {
 
         const ordenesPorFactura = new Map<string, OrdenFila[]>();
         for (const orden of ordenes) {
-            if (!orden.factura_id) continue;
-            const grupo = ordenesPorFactura.get(orden.factura_id) ?? [];
-            grupo.push(orden);
-            ordenesPorFactura.set(orden.factura_id, grupo);
+            if (orden.factura_id) {
+                const grupo = ordenesPorFactura.get(orden.factura_id) ?? [];
+                grupo.push(orden);
+                ordenesPorFactura.set(orden.factura_id, grupo);
+                continue;
+            }
+            if (orden.estado === 'Anulada') continue;
+            const creacion = orden.fecha_creacion ? fechaEcuadorIso(orden.fecha_creacion) : null;
+            if (!creacion || creacion < periodo.desde || creacion > periodo.hasta) continue;
+
+            for (const detalle of orden.orden_detalles ?? []) {
+                if (detalle.estado === 'Anulada') continue;
+                const montoLinea = redondearDinero(
+                    (Number(detalle.cantidad) || 0) * (Number(detalle.precio_unitario) || 0),
+                );
+                const cat = categoriaIngresoDesdeTipo(detalle.tipo_item);
+                ingresosOrdenes[cat] = redondearDinero(ingresosOrdenes[cat] + montoLinea);
+            }
         }
 
         for (const factura of facturas) {
@@ -162,17 +181,27 @@ export class DashboardService {
                         (Number(detalle.cantidad) || 0) * (Number(detalle.precio_unitario) || 0),
                     );
                     const cat = categoriaIngresoDesdeTipo(detalle.tipo_item);
-                    ingresosPorCategoria[cat] = redondearDinero(ingresosPorCategoria[cat] + montoLinea);
+                    ingresosFacturas[cat] = redondearDinero(ingresosFacturas[cat] + montoLinea);
                     acumuladoOrdenes = redondearDinero(acumuladoOrdenes + montoLinea);
                 }
             }
             const remanenteVentaDirecta = redondearDinero(total - acumuladoOrdenes);
             if (remanenteVentaDirecta > 0) {
-                ingresosPorCategoria.venta = redondearDinero(
-                    ingresosPorCategoria.venta + remanenteVentaDirecta,
+                ingresosFacturas.venta = redondearDinero(
+                    ingresosFacturas.venta + remanenteVentaDirecta,
                 );
             }
         }
+
+        const ingresosPorCategoria = {
+            total: {
+                venta: redondearDinero(ingresosFacturas.venta + ingresosOrdenes.venta),
+                confeccion: redondearDinero(ingresosFacturas.confeccion + ingresosOrdenes.confeccion),
+                arreglos: redondearDinero(ingresosFacturas.arreglos + ingresosOrdenes.arreglos),
+            },
+            facturas: ingresosFacturas,
+            ordenes: ingresosOrdenes,
+        };
 
         const cobrosPorDia = new Map<string, { fecha: string; total: number; cantidad: number }>();
         let totalCobradoPeriodo = 0;
