@@ -1,7 +1,15 @@
 import { BadRequestException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { SupabaseService } from '../../config/supabase.service';
 import { redondearDinero } from '../ordenes/ordenes.dinero';
+import { normalizarTipoItem } from '../ordenes/ordenes.dominio';
 import { fechaEcuadorIso, fechaEnDias, resolverPeriodoDashboard } from './dashboard.periodo';
+
+type OrdenDetalleFila = {
+    tipo_item?: string | null;
+    estado?: string | null;
+    cantidad?: number | string | null;
+    precio_unitario?: number | string | null;
+};
 
 type OrdenFila = {
     id: string;
@@ -13,7 +21,17 @@ type OrdenFila = {
     fecha_creacion: string;
     fecha_entrega_estimada: string | null;
     factura_id: string | null;
+    orden_detalles?: OrdenDetalleFila[] | null;
 };
+
+type CategoriaIngreso = 'venta' | 'confeccion' | 'arreglos';
+
+function categoriaIngresoDesdeTipo(tipoItem?: string | null): CategoriaIngreso {
+    const canonico = tipoItem ? normalizarTipoItem(tipoItem) : null;
+    if (canonico === 'Confección a Medida' || canonico === 'Uniformes') return 'confeccion';
+    if (canonico === 'Arreglos') return 'arreglos';
+    return 'venta';
+}
 
 type FacturaFila = {
     id: string;
@@ -111,6 +129,38 @@ export class DashboardService {
         let totalFacturadoAutorizado = 0;
         const mixMetodoPago: Record<string, number> = {};
         const facturacionPorCliente = new Map<string, number>();
+        const ingresosFacturas: Record<CategoriaIngreso, number> = {
+            venta: 0,
+            confeccion: 0,
+            arreglos: 0,
+        };
+        const ingresosOrdenes: Record<CategoriaIngreso, number> = {
+            venta: 0,
+            confeccion: 0,
+            arreglos: 0,
+        };
+
+        const ordenesPorFactura = new Map<string, OrdenFila[]>();
+        for (const orden of ordenes) {
+            if (orden.factura_id) {
+                const grupo = ordenesPorFactura.get(orden.factura_id) ?? [];
+                grupo.push(orden);
+                ordenesPorFactura.set(orden.factura_id, grupo);
+                continue;
+            }
+            if (orden.estado === 'Anulada') continue;
+            const creacion = orden.fecha_creacion ? fechaEcuadorIso(orden.fecha_creacion) : null;
+            if (!creacion || creacion < periodo.desde || creacion > periodo.hasta) continue;
+
+            for (const detalle of orden.orden_detalles ?? []) {
+                if (detalle.estado === 'Anulada') continue;
+                const montoLinea = redondearDinero(
+                    (Number(detalle.cantidad) || 0) * (Number(detalle.precio_unitario) || 0),
+                );
+                const cat = categoriaIngresoDesdeTipo(detalle.tipo_item);
+                ingresosOrdenes[cat] = redondearDinero(ingresosOrdenes[cat] + montoLinea);
+            }
+        }
 
         for (const factura of facturas) {
             const total = Number(factura.total_factura) || 0;
@@ -121,7 +171,37 @@ export class DashboardService {
                 factura.cliente_id,
                 redondearDinero((facturacionPorCliente.get(factura.cliente_id) ?? 0) + total),
             );
+
+            const vinculadas = ordenesPorFactura.get(factura.id) ?? [];
+            let acumuladoOrdenes = 0;
+            for (const orden of vinculadas) {
+                for (const detalle of orden.orden_detalles ?? []) {
+                    if (detalle.estado === 'Anulada') continue;
+                    const montoLinea = redondearDinero(
+                        (Number(detalle.cantidad) || 0) * (Number(detalle.precio_unitario) || 0),
+                    );
+                    const cat = categoriaIngresoDesdeTipo(detalle.tipo_item);
+                    ingresosFacturas[cat] = redondearDinero(ingresosFacturas[cat] + montoLinea);
+                    acumuladoOrdenes = redondearDinero(acumuladoOrdenes + montoLinea);
+                }
+            }
+            const remanenteVentaDirecta = redondearDinero(total - acumuladoOrdenes);
+            if (remanenteVentaDirecta > 0) {
+                ingresosFacturas.venta = redondearDinero(
+                    ingresosFacturas.venta + remanenteVentaDirecta,
+                );
+            }
         }
+
+        const ingresosPorCategoria = {
+            total: {
+                venta: redondearDinero(ingresosFacturas.venta + ingresosOrdenes.venta),
+                confeccion: redondearDinero(ingresosFacturas.confeccion + ingresosOrdenes.confeccion),
+                arreglos: redondearDinero(ingresosFacturas.arreglos + ingresosOrdenes.arreglos),
+            },
+            facturas: ingresosFacturas,
+            ordenes: ingresosOrdenes,
+        };
 
         const cobrosPorDia = new Map<string, { fecha: string; total: number; cantidad: number }>();
         let totalCobradoPeriodo = 0;
@@ -191,6 +271,7 @@ export class DashboardService {
                 total_facturado_autorizado: redondearDinero(totalFacturadoAutorizado),
                 facturas_autorizadas: facturas.length,
                 mix_metodo_pago: mixMetodoPago,
+                ingresos_por_categoria: ingresosPorCategoria,
             },
             clientes: {
                 total: totalClientes,
@@ -205,7 +286,7 @@ export class DashboardService {
     private async cargarOrdenes(): Promise<OrdenFila[]> {
         const { data, error } = await this.supabaseService.getClient()
             .from('ordenes_pedido')
-            .select('id, cliente_id, estado, subtotal, abono, saldo, fecha_creacion, fecha_entrega_estimada, factura_id')
+            .select('id, cliente_id, estado, subtotal, abono, saldo, fecha_creacion, fecha_entrega_estimada, factura_id, orden_detalles(tipo_item, estado, cantidad, precio_unitario)')
             .order('fecha_creacion', { ascending: false })
             .limit(5000);
 
