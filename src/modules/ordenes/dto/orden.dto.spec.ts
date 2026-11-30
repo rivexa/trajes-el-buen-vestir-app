@@ -124,6 +124,15 @@ describe('RegistrarPagoDto', () => {
         expect(dto.nota).toBe('Anticipo');
     });
 
+    it('acepta DeUna! como método de pago en órdenes', async () => {
+        const dto = plainToInstance(RegistrarPagoDto, {
+            monto: 25,
+            metodo_pago: 'DeUna!',
+        });
+        const errors = await validate(dto);
+        expect(errors).toHaveLength(0);
+    });
+
     it('rechaza un método de pago inválido', async () => {
         const dto = plainToInstance(RegistrarPagoDto, { monto: 20, metodo_pago: 'Cripto' });
         const errors = await validate(dto);
