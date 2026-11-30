@@ -28,7 +28,8 @@ Swagger: `http://localhost:3000/api/docs`
 | `EVOLUTION_API_KEY` | no* | API key Evolution |
 | `EVOLUTION_INSTANCE` | no* | Nombre de instancia WhatsApp |
 | `NEGOCIO_EMAIL` | no* | Correo del negocio (recordatorios) |
-| `NEGOCIO_WHATSAPP` | no* | Celular del negocio (recordatorios Evolution) |
+| `NEGOCIO_WHATSAPP` | no* | Celular del negocio o ID de grupo (`...@g.us`) para recordatorios Evolution |
+| `RECORDATORIO_HORA_EC` | no | Hora diaria Ecuador (0-23) del job de recordatorios (default `8`) |
 | `SMTP_HOST` | no* | SMTP para correos |
 | `SMTP_PORT` | no | Default `587` |
 | `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | no* | Credenciales SMTP |
@@ -56,8 +57,8 @@ Al cambiar estado de línea:
 
 ### Recordatorio al negocio (no al cliente)
 
-Job horario: líneas con `fecha_entrega = hoy+2` (Ecuador).
-Avisa al negocio por **correo** (`NEGOCIO_EMAIL`) y **WhatsApp Evolution** (`NEGOCIO_WHATSAPP`).
+Job diario (por defecto a las 08:00 hora Ecuador, configurable con `RECORDATORIO_HORA_EC`): busca líneas con `fecha_entrega = hoy+2`.
+Avisa al negocio por **correo** (`NEGOCIO_EMAIL`) y **WhatsApp Evolution** (`NEGOCIO_WHATSAPP`, acepta celular o grupo `@g.us`).
 
 ### Reintentos
 

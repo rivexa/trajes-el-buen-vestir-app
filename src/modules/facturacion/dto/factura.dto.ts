@@ -68,7 +68,11 @@ export class CreateFacturaDto {
     })
     metodo_pago?: string;
 
-    @ValidateIf((factura: CreateFacturaDto) => !factura.orden_id && !factura.orden_ids?.length)
+    @ValidateIf((factura: CreateFacturaDto) => {
+        const tieneOrdenes = Boolean(factura.orden_id || factura.orden_ids?.length);
+        if (!tieneOrdenes) return true;
+        return factura.detalles !== undefined && (!Array.isArray(factura.detalles) || factura.detalles.length > 0);
+    })
     @IsArray({ message: 'Los detalles deben enviarse en una lista.' })
     @ArrayMinSize(1, { message: 'La factura debe contener al menos un ítem.' })
     @ArrayMaxSize(50, { message: 'La factura no puede tener más de 50 ítems.' })

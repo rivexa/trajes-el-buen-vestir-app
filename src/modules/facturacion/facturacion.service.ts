@@ -721,6 +721,13 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
             });
         }
 
+        const detallesExtra = (dto.detalles ?? []).map((item) => ({
+            descripcion: item.descripcion,
+            cantidad: Number(item.cantidad),
+            precio_unitario: redondearDinero(Number(item.precio_unitario)),
+        }));
+        lineas.push(...detallesExtra);
+
         if (lineas.length > 50) {
             throw new BadRequestException('La factura no puede tener más de 50 ítems.');
         }
