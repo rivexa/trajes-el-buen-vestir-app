@@ -174,6 +174,11 @@ describe('DashboardService', () => {
                 Efectivo: 80,
                 Transferencia: 120,
             },
+            ingresos_por_categoria: {
+                venta: 200,
+                confeccion: 0,
+                arreglos: 0,
+            },
         });
         expect(resumen.clientes.total).toBe(2);
         expect(resumen.clientes.altas_periodo).toBe(1);
@@ -189,5 +194,73 @@ describe('DashboardService', () => {
     it('responde 400 si el rango de fechas es inválido', async () => {
         await expect(service.obtenerResumen('2026-03-20', '2026-03-01'))
             .rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('segrega ingresos por venta, confección (a medida + uniformes) y arreglos', async () => {
+        const ordenes = consultaSupabase({
+            data: [
+                {
+                    id: 'o1',
+                    cliente_id: CLIENTE_A,
+                    estado: 'Entregado',
+                    subtotal: 300,
+                    abono: 300,
+                    saldo: 0,
+                    fecha_creacion: '2026-03-05T15:00:00.000Z',
+                    fecha_entrega_estimada: '2026-03-10',
+                    factura_id: 'f1',
+                    orden_detalles: [
+                        { tipo_item: 'Confección a Medida', estado: 'Entregado', cantidad: 1, precio_unitario: 200 },
+                        { tipo_item: 'Uniformes', estado: 'Entregado', cantidad: 2, precio_unitario: 50 },
+                    ],
+                },
+                {
+                    id: 'o2',
+                    cliente_id: CLIENTE_B,
+                    estado: 'Entregado',
+                    subtotal: 80,
+                    abono: 80,
+                    saldo: 0,
+                    fecha_creacion: '2026-03-06T15:00:00.000Z',
+                    fecha_entrega_estimada: '2026-03-12',
+                    factura_id: 'f2',
+                    orden_detalles: [
+                        { tipo_item: 'Arreglos', estado: 'Entregado', cantidad: 1, precio_unitario: 80 },
+                    ],
+                },
+            ],
+            error: null,
+        });
+        const facturas = consultaSupabase({
+            data: [
+                { id: 'f1', cliente_id: CLIENTE_A, total_factura: 300, metodo_pago: 'Efectivo', estado_sri: 'AUTORIZADO', fecha_emision: '2026-03-10T15:00:00.000Z' },
+                // Factura mixta: $80 de arreglos + $25 de venta directa
+                { id: 'f2', cliente_id: CLIENTE_B, total_factura: 105, metodo_pago: 'Transferencia', estado_sri: 'AUTORIZADO', fecha_emision: '2026-03-12T15:00:00.000Z' },
+                // Venta directa pura
+                { id: 'f3', cliente_id: CLIENTE_A, total_factura: 50, metodo_pago: 'Efectivo', estado_sri: 'AUTORIZADO', fecha_emision: '2026-03-13T15:00:00.000Z' },
+            ],
+            error: null,
+        });
+        const pagos = consultaSupabase({ data: [], error: null });
+        const clientes = consultaSupabase({ data: [], error: null });
+        const conteo = consultaSupabase({ count: 0, error: null });
+        let llamadasClientes = 0;
+
+        from.mockImplementation((tabla: string) => {
+            if (tabla === 'ordenes_pedido') return ordenes;
+            if (tabla === 'facturas') return facturas;
+            if (tabla === 'orden_pagos') return pagos;
+            llamadasClientes += 1;
+            return llamadasClientes === 1 ? clientes : conteo;
+        });
+
+        const resumen = await service.obtenerResumen('2026-03-01', '2026-03-31');
+
+        expect(resumen.ventas.total_facturado_autorizado).toBe(455);
+        expect(resumen.ventas.ingresos_por_categoria).toEqual({
+            venta: 75,
+            confeccion: 300,
+            arreglos: 80,
+        });
     });
 });
