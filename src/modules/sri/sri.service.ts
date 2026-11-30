@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Builder } from 'xml2js';
 import axios from 'axios';
 import { FirmaHelper } from './firma.helper';
-import { FacturaSRIDto, ResultadoSri } from './sri.interface';
+import { FacturaSRIDto, NotaCreditoSRIDto, ResultadoSri } from './sri.interface';
 import {
     codigoAmbienteSri,
     resolverAmbienteSri,
@@ -177,6 +177,157 @@ export class SriService {
 
         const builder = new Builder({ xmldec: { version: '1.0', encoding: 'UTF-8' } });
         return builder.buildObject(facturaJson);
+    }
+
+    private construirXmlNotaCredito(
+        datos: NotaCreditoSRIDto,
+        ambienteSRI: '1' | '2',
+        claveAccesoOficial: string,
+        fechaEmision: string,
+    ): string {
+        const rucEmisor = '1753329182001';
+        const tipoEmision = '1';
+        const tipoComprobante = '04';
+        const estab = '001';
+        const ptoEmi = '001';
+        const total = datos.subtotal.toFixed(2);
+        const correo = datos.cliente.email?.trim() || 'sin-correo@cliente.local';
+        const motivo = (datos.motivo || 'Anulación de factura').trim().slice(0, 300);
+
+        const notaCreditoJson = {
+            notaCredito: {
+                $: { id: 'comprobante', version: '1.1.0' },
+                infoTributaria: {
+                    ambiente: ambienteSRI,
+                    tipoEmision,
+                    razonSocial: 'SARMIENTO CAILLAGUA NESTOR DAVID',
+                    nombreComercial: 'Trajes El Buen Vestir',
+                    ruc: rucEmisor,
+                    claveAcceso: claveAccesoOficial,
+                    codDoc: tipoComprobante,
+                    estab,
+                    ptoEmi,
+                    secuencial: datos.secuencial,
+                    dirMatriz: 'Quito, Ecuador',
+                },
+                infoNotaCredito: {
+                    fechaEmision,
+                    dirEstablecimiento: 'Quito, Ecuador',
+                    tipoIdentificacionComprador: datos.cliente.tipoIdentificacion,
+                    razonSocialComprador: datos.cliente.razonSocial,
+                    identificacionComprador: datos.cliente.identificacion,
+                    obligadoContabilidad: 'NO',
+                    codDocModificado: '01',
+                    numDocModificado: datos.numDocModificado,
+                    fechaEmisionDocSustento: datos.fechaEmisionDocSustento,
+                    totalSinImpuestos: total,
+                    valorModificacion: total,
+                    moneda: 'DOLAR',
+                    totalConImpuestos: {
+                        totalImpuesto: [{
+                            codigo: '2',
+                            codigoPorcentaje: '0',
+                            baseImponible: total,
+                            valor: '0.00',
+                        }],
+                    },
+                    motivo,
+                },
+                detalles: {
+                    detalle: datos.items.map((item) => {
+                        const precioTotal = (item.cantidad * item.precioUnitario - item.descuento).toFixed(2);
+                        return {
+                            codigoInterno: item.codigoPrincipal,
+                            descripcion: item.descripcion,
+                            cantidad: item.cantidad.toFixed(2),
+                            precioUnitario: item.precioUnitario.toFixed(2),
+                            descuento: item.descuento.toFixed(2),
+                            precioTotalSinImpuesto: precioTotal,
+                            impuestos: {
+                                impuesto: [{
+                                    codigo: '2',
+                                    codigoPorcentaje: '0',
+                                    tarifa: '0',
+                                    baseImponible: precioTotal,
+                                    valor: '0.00',
+                                }],
+                            },
+                        };
+                    }),
+                },
+                infoAdicional: {
+                    campoAdicional: [
+                        { $: { nombre: 'Direccion' }, _: datos.cliente.direccion || 'Quito, Ecuador' },
+                        { $: { nombre: 'Email' }, _: correo },
+                    ],
+                },
+            },
+        };
+
+        const builder = new Builder({ xmldec: { version: '1.0', encoding: 'UTF-8' } });
+        return builder.buildObject(notaCreditoJson);
+    }
+
+    public async procesarNotaCreditoElectronica(datos: NotaCreditoSRIDto): Promise<ResultadoSri> {
+        const ambiente = this.ambienteConfigurado();
+        const ambienteSRI = codigoAmbienteSri(ambiente);
+        const rucEmisor = '1753329182001';
+        const tipoEmision = '1';
+        const tipoComprobante = '04';
+        const estab = '001';
+        const ptoEmi = '001';
+
+        let claveAccesoOficial = datos.claveAcceso?.trim() || '';
+        let xmlFirmado = datos.xmlFirmado?.trim() || '';
+
+        if (!xmlFirmado) {
+            const fechaClave = claveAccesoOficial ? fechaDesdeClave(claveAccesoOficial) : null;
+            const { dia, mes, anio, fechaEmision } = fechaClave ?? fechaEmisionEcuador();
+            const codigoNumerico = (claveAccesoOficial && codigoNumericoDesdeClave(claveAccesoOficial))
+                || codigoNumericoAleatorio();
+
+            if (!claveAccesoOficial) {
+                const clave48 = `${dia}${mes}${anio}${tipoComprobante}${rucEmisor}${ambienteSRI}${estab}${ptoEmi}${datos.secuencial}${codigoNumerico}${tipoEmision}`;
+                claveAccesoOficial = `${clave48}${this.calcularDigitoVerificador(clave48)}`;
+            }
+
+            const xmlCrudo = this.construirXmlNotaCredito(datos, ambienteSRI, claveAccesoOficial, fechaEmision);
+            const passwordFirma = this.configService.get<string>('SRI_CERT_PASSWORD');
+            xmlFirmado = await FirmaHelper.firmarXML(xmlCrudo, passwordFirma!);
+        }
+
+        try {
+            const respuestaRecepcion = await this.transmitirAlSRI(xmlFirmado, ambiente);
+            const recepcion = estadoRecepcionSri(respuestaRecepcion);
+
+            if (recepcion === 'DEVUELTA') {
+                return {
+                    exito: false,
+                    estado: 'DEVUELTA',
+                    claveAcceso: claveAccesoOficial,
+                    xmlFirmado,
+                    xmlAutorizado: null,
+                    mensaje: 'El SRI devolvió la nota de crédito en recepción.',
+                };
+            }
+
+            return this.consultarAutorizacionConReintentos({
+                claveAcceso: claveAccesoOficial,
+                xmlFirmado,
+                ambiente,
+                intentos: SRI_AUTH_INTENTOS_EMISION,
+                esperaInicialMs: SRI_AUTH_ESPERA_INICIAL_MS,
+            });
+        } catch {
+            return {
+                exito: false,
+                estado: 'ERROR_CONEXION',
+                claveAcceso: claveAccesoOficial,
+                xmlFirmado,
+                xmlAutorizado: null,
+                mensaje: 'Fallo al comunicar con el SRI.',
+            };
+        }
     }
 
     public async procesarFacturaElectronica(datos: FacturaSRIDto): Promise<ResultadoSri> {

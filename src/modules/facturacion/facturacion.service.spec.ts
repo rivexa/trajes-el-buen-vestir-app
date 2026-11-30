@@ -14,7 +14,7 @@ type ResultadoConsulta = {
 function consultaSupabase(...resultados: ResultadoConsulta[]) {
     const cola = [...resultados];
     const consulta: any = {};
-    for (const metodo of ['select', 'insert', 'update', 'delete', 'eq', 'in', 'is', 'or', 'order', 'range', 'single']) {
+    for (const metodo of ['select', 'insert', 'update', 'delete', 'eq', 'in', 'is', 'or', 'order', 'range', 'limit', 'single']) {
         consulta[metodo] = jest.fn().mockReturnValue(consulta);
     }
     consulta.then = (
@@ -62,6 +62,7 @@ describe('FacturacionService', () => {
     };
     const sriService = {
         procesarFacturaElectronica: jest.fn().mockResolvedValue(resultadoSriOk),
+        procesarNotaCreditoElectronica: jest.fn().mockResolvedValue(resultadoSriOk),
         consultarAutorizacion: jest.fn().mockResolvedValue(resultadoSriOk),
     };
     const mensajeriaService = {
@@ -82,6 +83,7 @@ describe('FacturacionService', () => {
         service = module.get(FacturacionService);
         jest.clearAllMocks();
         sriService.procesarFacturaElectronica.mockResolvedValue(resultadoSriOk);
+        sriService.procesarNotaCreditoElectronica.mockResolvedValue(resultadoSriOk);
         sriService.consultarAutorizacion.mockResolvedValue(resultadoSriOk);
         mensajeriaService.enviarCorreoFactura.mockResolvedValue({ enviado: true, motivo: 'ok' });
     });
@@ -706,5 +708,78 @@ describe('FacturacionService', () => {
             expect.objectContaining({ descripcion: 'Bastilla pantalón', precio_unitario: 80 }),
             expect.objectContaining({ descripcion: 'Corbata seda (venta directa)', precio_unitario: 25 }),
         ]);
+    });
+
+    it('emite nota de crédito SRI, anula la factura autorizada y restaura sus órdenes', async () => {
+        const facturasQuery = consultaSupabase(
+            {
+                data: {
+                    id: FACTURA_ID,
+                    cliente_id: CLIENTE_ID,
+                    estado_sri: 'AUTORIZADO',
+                    secuencial_local: 12,
+                    numero_factura_sri: '000000012',
+                    subtotal_factura: 200,
+                    total_factura: 200,
+                    fecha_emision: '2026-11-29T15:00:00.000Z',
+                    clientes: { ...cliente, correo: 'juan@example.com' },
+                    factura_detalles: [detalleOrden],
+                },
+                error: null,
+            },
+            { data: null, error: null },
+        );
+        const notasCreditoQuery = consultaSupabase(
+            { data: [], error: null },
+            { data: { id: 'nc-1', secuencial_local: 1, estado_sri: 'PROCESANDO' }, error: null },
+            { data: { id: 'nc-1', secuencial_local: 1, estado_sri: 'AUTORIZADO' }, error: null },
+        );
+        const ordenesQuery = consultaSupabase(
+            { data: [], error: null },
+            { data: [{ id: ORDEN_ID, abono_antes_facturar: 50 }], error: null },
+            { data: null, error: null },
+        );
+
+        from.mockImplementation((tabla: string) => {
+            if (tabla === 'facturas') return facturasQuery;
+            if (tabla === 'notas_credito') return notasCreditoQuery;
+            return ordenesQuery;
+        });
+
+        const res = await service.emitirNotaCredito(FACTURA_ID, 'Error en datos del cliente');
+
+        expect(sriService.procesarNotaCreditoElectronica).toHaveBeenCalledWith(expect.objectContaining({
+            secuencial: '000000001',
+            numDocModificado: '001-001-000000012',
+            motivo: 'Error en datos del cliente',
+            subtotal: 200,
+        }));
+        expect(facturasQuery.update).toHaveBeenCalledWith({ estado_sri: 'ANULADA' });
+        expect(ordenesQuery.update).toHaveBeenCalledWith({
+            factura_id: null,
+            abono: 50,
+            abono_antes_facturar: null,
+            saldo_antes_facturar: null,
+        });
+        expect(res.sri.estado).toBe('AUTORIZADO');
+    });
+
+    it('rechaza emitir nota de crédito si la factura no está autorizada', async () => {
+        from.mockImplementation((tabla: string) => {
+            if (tabla === 'facturas') {
+                return consultaSupabase({
+                    data: {
+                        id: FACTURA_ID,
+                        estado_sri: 'RECHAZADO',
+                        clientes: cliente,
+                        factura_detalles: [detalleOrden],
+                    },
+                    error: null,
+                });
+            }
+            return consultaSupabase({ data: [], error: null });
+        });
+
+        await expect(service.emitirNotaCredito(FACTURA_ID)).rejects.toBeInstanceOf(ConflictException);
     });
 });

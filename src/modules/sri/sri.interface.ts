@@ -26,6 +26,21 @@ export interface FacturaSRIDto {
     xmlFirmado?: string;
 }
 
+export interface NotaCreditoSRIDto {
+    secuencial: string;
+    cliente: ClienteSRI;
+    items: ItemFacturaSRI[];
+    subtotal: number;
+    /** Número de la factura modificada: 001-001-000000001 */
+    numDocModificado: string;
+    /** Fecha de emisión de la factura modificada: dd/MM/yyyy */
+    fechaEmisionDocSustento: string;
+    /** Motivo de la anulación / nota de crédito */
+    motivo: string;
+    claveAcceso?: string;
+    xmlFirmado?: string;
+}
+
 export type ResultadoSriEstado =
     | 'AUTORIZADO'
     | 'RECHAZADO'
