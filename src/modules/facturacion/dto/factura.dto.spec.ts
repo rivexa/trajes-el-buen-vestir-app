@@ -84,6 +84,21 @@ describe('CreateFacturaDto', () => {
         expect(varias.errors).toHaveLength(0);
     });
 
+    it('acepta combinar órdenes con ítems de venta directa y valida los ítems extra', async () => {
+        const valida = await validarFactura({
+            cliente_id: facturaValida.cliente_id,
+            orden_ids: ['22222222-2222-4222-8222-222222222222'],
+            detalles: [detalleValido],
+        });
+        const invalida = await validarFactura({
+            cliente_id: facturaValida.cliente_id,
+            orden_ids: ['22222222-2222-4222-8222-222222222222'],
+            detalles: [{ ...detalleValido, cantidad: 0 }],
+        });
+        expect(valida.errors).toHaveLength(0);
+        expect(invalida.errors.some((error) => error.property === 'detalles')).toBe(true);
+    });
+
     it('rechaza un método de pago fuera del catálogo', async () => {
         const { errors } = await validarFactura({
             ...facturaValida,
