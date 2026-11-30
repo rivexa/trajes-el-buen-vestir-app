@@ -289,6 +289,59 @@ export class FacturacionService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
+    async reenviarCorreoFactura(id: string) {
+        const factura = await this.obtenerPorId(id);
+        if (factura.estado_sri !== 'AUTORIZADO') {
+            throw new ConflictException('Solo se pueden enviar por correo facturas autorizadas por el SRI.');
+        }
+        if (!esXmlComprobanteFactura(factura.xml_url)) {
+            throw new BadRequestException('La factura autorizada no tiene un XML de comprobante guardado.');
+        }
+
+        const cliente = Array.isArray(factura.clientes) ? factura.clientes[0] : factura.clientes;
+        const correo = cliente?.correo?.trim();
+        if (!correo) {
+            throw new BadRequestException('El cliente no tiene un correo electrónico registrado.');
+        }
+
+        const xml = factura.xml_url as string;
+        const ride = await parsearRideDesdeXml(xml);
+        if (!ride.claveAcceso && factura.clave_acceso_sri) {
+            ride.claveAcceso = factura.clave_acceso_sri;
+        }
+        const ridePdfBuffer = await generarRidePdf(ride);
+        const estab = ride.estab || '001';
+        const ptoEmi = ride.ptoEmi || '001';
+        const secuencial = ride.secuencial
+            || factura.numero_factura_sri
+            || String(factura.secuencial_local || '1').padStart(9, '0');
+        const numeroComprobante = ride.numeroComprobante || `${estab}-${ptoEmi}-${secuencial}`;
+        const baseNombre = `${estab}-${ptoEmi}-${secuencial}`;
+
+        const resultado = await this.mensajeriaService.enviarCorreoFactura({
+            facturaId: factura.id,
+            ordenId: factura.orden_id ?? null,
+            clienteId: factura.cliente_id ?? null,
+            correoCliente: correo,
+            nombreCliente: `${cliente?.nombres ?? ''} ${cliente?.apellidos ?? ''}`.trim() || ride.razonSocialComprador || 'cliente',
+            numeroComprobante,
+            claveAcceso: ride.claveAcceso || factura.clave_acceso_sri || '',
+            fechaEmision: ride.fechaEmision || '',
+            total: Number(ride.importeTotal || factura.total_factura || factura.subtotal_factura || 0),
+            ridePdfBuffer,
+            rideFilename: `RIDE-${baseNombre}.pdf`,
+            xmlAutorizado: xml,
+            xmlFilename: `FACTURA-${baseNombre}.xml`,
+        });
+
+        return {
+            mensaje: resultado.enviado
+                ? 'Correo de la factura enviado correctamente.'
+                : (resultado.error || 'No se pudo enviar el correo de la factura.'),
+            ...resultado,
+        };
+    }
+
     async anularFactura(id: string) {
         const supabase = this.supabaseService.getClient();
 

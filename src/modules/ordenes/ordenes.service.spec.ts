@@ -197,4 +197,32 @@ describe('OrdenesService', () => {
 
         await expect(service.obtenerPagosDeOrden(ORDEN_ID)).rejects.toBeInstanceOf(NotFoundException);
     });
+
+    it('reenvía el correo de una orden con PDF adjunto', async () => {
+        from.mockReturnValue(consultaSupabase({
+            data: {
+                id: ORDEN_ID,
+                numero_orden: 14,
+                cliente_id: 'c1',
+                subtotal: 200,
+                abono: 50,
+                saldo: 150,
+                fecha_creacion: '2026-11-29T15:00:00.000Z',
+                clientes: { nombres: 'Ana', apellidos: 'Pérez', cedula_ruc: '1710034065', correo: 'ana@example.com' },
+                orden_detalles: [
+                    { tipo_item: 'Confección a Medida', descripcion: 'Traje azul', cantidad: 1, precio_unitario: 200, estado: 'Pendiente' },
+                ],
+                orden_pagos: [],
+            },
+            error: null,
+        }));
+
+        const res = await service.reenviarCorreoOrden(ORDEN_ID);
+        expect(res.enviado).toBe(true);
+        expect(mensajeriaService.enviarCorreoOrdenPedido).toHaveBeenCalledWith(expect.objectContaining({
+            ordenId: ORDEN_ID,
+            correoCliente: 'ana@example.com',
+            pdfFilename: 'Comprobante_ORD-0014.pdf',
+        }));
+    });
 });

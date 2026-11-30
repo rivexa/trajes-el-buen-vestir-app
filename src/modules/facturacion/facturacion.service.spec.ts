@@ -619,6 +619,24 @@ describe('FacturacionService', () => {
         expect(sriService.procesarFacturaElectronica).not.toHaveBeenCalled();
     });
 
+    it('rechaza reenviar correo si la factura no está autorizada por el SRI', async () => {
+        from.mockImplementation((tabla: string) => {
+            if (tabla === 'facturas') {
+                return consultaSupabase({
+                    data: {
+                        id: FACTURA_ID,
+                        estado_sri: 'PROCESANDO',
+                        clientes: { ...cliente, correo: 'juan@example.com' },
+                    },
+                    error: null,
+                });
+            }
+            return consultaSupabase({ data: [], error: null });
+        });
+
+        await expect(service.reenviarCorreoFactura(FACTURA_ID)).rejects.toBeInstanceOf(ConflictException);
+    });
+
     it('permite facturar varias órdenes combinadas con ítems de venta directa', async () => {
         const ordenesQuery = consultaSupabase(
             {
