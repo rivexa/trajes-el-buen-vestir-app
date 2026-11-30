@@ -257,6 +257,55 @@ export class OrdenesService {
         return this.construirPdfOrden(orden);
     }
 
+    async reenviarCorreoOrden(id: string) {
+        const orden = await this.obtenerOrden(id);
+        if (orden.anulada) {
+            throw new ConflictException('No se puede enviar por correo una orden anulada.');
+        }
+        const cliente = Array.isArray(orden.clientes) ? orden.clientes[0] : orden.clientes;
+        const correo = cliente?.correo?.trim();
+        if (!correo) {
+            throw new BadRequestException('El cliente no tiene un correo electrónico registrado.');
+        }
+
+        const { buffer, filename } = await this.construirPdfOrden(orden);
+        const subtotal = Number(orden.subtotal ?? 0);
+        const abono = Number(orden.abono ?? 0);
+        const saldo = orden.saldo !== undefined && orden.saldo !== null
+            ? Number(orden.saldo)
+            : Math.max(0, subtotal - abono);
+
+        const resultado = await this.mensajeriaService.enviarCorreoOrdenPedido({
+            ordenId: orden.id,
+            clienteId: orden.cliente_id ?? null,
+            correoCliente: correo,
+            nombreCliente: `${cliente?.nombres ?? ''} ${cliente?.apellidos ?? ''}`.trim(),
+            numeroOrden: orden.numero_orden ?? orden.id,
+            esActualizacion: false,
+            fechaEmision: orden.fecha_creacion,
+            subtotal,
+            abono,
+            saldo,
+            detalles: (orden.orden_detalles ?? []).map((item: any) => ({
+                descripcion: item.descripcion,
+                tipoItem: item.tipo_item,
+                cantidad: Number(item.cantidad ?? 1),
+                precioUnitario: Number(item.precio_unitario ?? 0),
+                estado: item.estado,
+                fechaEntrega: item.fecha_entrega ? String(item.fecha_entrega).slice(0, 10) : undefined,
+            })),
+            pdfBuffer: buffer,
+            pdfFilename: filename,
+        });
+
+        return {
+            mensaje: resultado.enviado
+                ? 'Correo de la orden enviado correctamente.'
+                : (resultado.error || 'No se pudo enviar el correo de la orden.'),
+            ...resultado,
+        };
+    }
+
     private async construirPdfOrden(orden: any): Promise<{ buffer: Buffer; filename: string }> {
         const cliente = Array.isArray(orden.clientes) ? orden.clientes[0] : orden.clientes;
         const numeroFormateado = formatearNumeroOrden(orden.numero_orden ?? orden.id);

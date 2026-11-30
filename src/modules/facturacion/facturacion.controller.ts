@@ -52,6 +52,11 @@ export class FacturacionController {
         return this.facturacionService.reintentarSri(id);
     }
 
+    @Post(':id/reenviar-correo')
+    async reenviarCorreo(@Param('id', ParseUUIDPipe) id: string) {
+        return this.facturacionService.reenviarCorreoFactura(id);
+    }
+
     @Delete(':id')
     async anularFactura(@Param('id', ParseUUIDPipe) id: string) {
         return this.facturacionService.anularFactura(id);

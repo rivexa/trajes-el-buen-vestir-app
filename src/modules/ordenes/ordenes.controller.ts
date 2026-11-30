@@ -65,6 +65,11 @@ export class OrdenesController {
         });
     }
 
+    @Post(':id/reenviar-correo')
+    async reenviarCorreo(@Param('id', ParseUUIDPipe) id: string) {
+        return this.ordenesService.reenviarCorreoOrden(id);
+    }
+
     @Get(':id/pagos')
     async pagosDeOrden(@Param('id', ParseUUIDPipe) id: string) {
         return this.ordenesService.obtenerPagosDeOrden(id);
